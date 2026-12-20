@@ -94,6 +94,7 @@ BQ76930 Pin 1 (DSG)
 
 - **Thermal safety:** Enforce charge and discharge cutoffs using real `RT3` (`ADC3`) and `RT1` (`ADC2`) readings.
 - **Dual-layer discharge safety:** Control `BQ76930` `DSG_ON` / `CHG_ON` over I2C and drive `PIO0_15` (`Q12` clamp) HIGH on every fault, off, and sleep transition.
+- **Aggressive passive cell balancing:** Drive `BQ76930` `CELLBAL1`/`CELLBAL2` with non-adjacent odd/even time-slicing earlier during charging (e.g., `>3.85 V` when cell spread exceeds `15–20 mV`) and during a bounded post-charge rest window (above a safe floor such as `3.95 V`, gated on normal `RT3`/`RT1` temperatures) while never bleeding during discharge load.
 - **2-pin tool compatibility:** Retain stock high-impedance `P+`/`P-` auto-wake behavior for power-only (2-pin) Ryobi 40V tools, with an optional button-wake build variant.
 - **Safe button-hold fault reset:** Support a deliberate long press (e.g., 5–10 s hold) on the fuel-gauge button to clear latched faults only after live verification passes on all 10 cell voltages, cell balance, both thermistors (`RT3`/`RT1`), and `BQ76930` `SYS_STAT`.
 - **Current-sense calibration:** Verify and calibrate `BQ76930` coulomb-counter / shunt scaling under real inverter load.

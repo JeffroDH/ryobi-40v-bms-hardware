@@ -1,5 +1,5 @@
 /*
- * Ryobi 40V OP40605 V1.4 Clean-Room Open-Source BMS Firmware
+ * Ryobi 40V OP40605 V1.4 Clean-Room Source-Available BMS Firmware
  * Target: NXP LPC824M201JHI33 + TI BQ7693003
  */
 

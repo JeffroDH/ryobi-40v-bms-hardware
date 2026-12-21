@@ -1,6 +1,6 @@
 # Ryobi 40V Open BMS Firmware (`OP40605` V1.4)
 
-Clean-room, open-source bare-metal C11 firmware (**v0.5**) for the **Ryobi 40V `OP40605`** battery management system (PCB rev **V1.4**, TTI P/N `281337002-01`), built for the **NXP `LPC824M201JHI33`** microcontroller and **TI `BQ7693003`** 10S analog front-end (AFE).
+Clean-room, source-available bare-metal C11 firmware (**v0.5**) for the **Ryobi 40V `OP40605`** battery management system (PCB rev **V1.4**, TTI P/N `281337002-01`), built for the **NXP `LPC824M201JHI33`** microcontroller and **TI `BQ7693003`** 10S analog front-end (AFE).
 
 The firmware was written from scratch using the NXP `LPC82x` User Manual (UM10800), the TI `BQ76930` datasheet, and hardware measurements taken on the bench. The repository contains no proprietary firmware or binaries.
 
@@ -144,7 +144,7 @@ tools/patch_checksum.py   Post-build NXP vector checksum + CRP/size checks
 tests/test_bms.c          Host unit tests
 scripts/isp_flash.py      Safe UART ISP flasher (stdlib only)
 scripts/uart_monitor.py   UART telemetry monitor/decoder (stdlib only)
-LICENSE                   MIT
+LICENSE                   PolyForm Noncommercial 1.0.0
 ```
 
 ## Building and Testing
@@ -251,6 +251,6 @@ Sleep log lines:
 
 ## License
 
-MIT License, Copyright (c) 2026 Jeffery Hogan. See [LICENSE](LICENSE).
+Licensed under the **PolyForm Noncommercial License 1.0.0** (`PolyForm-Noncommercial-1.0.0`), Copyright 2026 Jeffery Hogan. The software is free to use, modify, and share for personal and non-commercial purposes; commercial use is not permitted without written permission from Jeffery Hogan. See [LICENSE](LICENSE) and <https://polyformproject.org/licenses/noncommercial/1.0.0>.
 
 This is an independent project and is not affiliated with or endorsed by Ryobi or TTI.

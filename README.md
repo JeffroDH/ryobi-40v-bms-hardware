@@ -6,6 +6,8 @@ The firmware was written from scratch using the NXP `LPC82x` User Manual (UM1080
 
 **v0.7 status (current release):** built (`12,892 bytes`, 13 sectors `0..12`, SHA-256 `23c8bd390ca234c5890e9bb1e5d2fdae09683173a9990fcc7288e1137ede85e0`, `CRP = 0xFFFFFFFF`, `25/25` unit tests passing, `0` warnings). A full erase/flash/verify/auto-boot was verified live on a real `OP40605` V1.4 10S pack with `scripts/isp_flash.py` (`13/13` sectors, `0` byte differences). v0.7 fixes **Power-Down sleep**: the tool/load sense inputs `PIO0_25` and `PIO0_1` are now treated as **active-HIGH**, and the `BQ76930` coulomb counter's in-flight conversion is drained before sleep (see [Low-power Power-Down sleep](#low-power-power-down-sleep)). v0.6 added a **4-hour idle balancing cap** (see [Passive cell balancing](#passive-cell-balancing)). v0.5 was also verified on a full charge cycle on a Ryobi charger (`+1.26 A`), which terminated cleanly at `4.138 V`/cell with no faults.
 
+**Real-tool testing (v0.7):** verified. The `OP40605` V1.4 pack running v0.7 was tested on all of Jeffery Hogan's Ryobi 40V tools, including the high-draw lawnmower, trimmer and blower, and worked on every one. This records a functional pass only: no current, inrush or temperature measurements were logged during the tool test, so current-sense calibration under load and MOSFET thermal behavior under high-draw loads are not claimed as measured.
+
 ---
 
 ## Safety Warning

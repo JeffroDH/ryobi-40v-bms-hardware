@@ -1253,6 +1253,235 @@ static void test_ryobi_charge_cutoff_hysteresis(void)
     assert(c.st.status == RYOBI_CHG_DEFECTIVE && !c.st.transmit);
 }
 
+
+/* ---------------- v0.6: 4-hour idle passive-balancing cap ---------------- */
+
+/* Overnight-style spread: C3 lagging ~45 mV behind C1/C2/C4/C5. */
+static void set_unbalanced(bms_inputs_t *in)
+{
+    static const uint16_t cells[10] = {
+        4088, 4089, 4042, 4089, 4087, 4059, 4059, 4060, 4065, 4066
+    };
+    for (int i = 0; i < 10; i++) {
+        in->cell_mv[i] = cells[i];
+    }
+}
+
+/* Mirror of main.c last_activity_ms handling for the sleep policy. */
+static void track_activity(uint32_t *last_activity_ms, const bms_inputs_t *in, const bms_outputs_t *out)
+{
+    int32_t imag = (in->current_ma < 0) ? -in->current_ma : in->current_ma;
+    if ((imag > BMS_SLEEP_CURRENT_MA) || in->charger_present ||
+        (out->cellbal1 != 0U) || (out->cellbal2 != 0U) || (out->led_mask != 0U)) {
+        *last_activity_ms = in->now_ms;
+    }
+}
+
+static bool sleep_ok(const bms_inputs_t *in, const bms_outputs_t *out, uint32_t last_activity_ms)
+{
+    bms_sleep_inputs_t s;
+    memset(&s, 0, sizeof(s));
+    s.now_ms           = in->now_ms;
+    s.last_activity_ms = last_activity_ms;
+    s.current_ma       = in->current_ma;
+    s.charger_present  = in->charger_present;
+    s.led_mask         = out->led_mask;
+    s.cellbal1         = out->cellbal1;
+    s.cellbal2         = out->cellbal2;
+    s.state            = out->state;
+    s.afe_ready        = true;
+    return bms_can_enter_sleep(&s);
+}
+
+static void step_idle(bms_core_t *bms, bms_inputs_t *in, bms_outputs_t *out,
+                      uint32_t t, uint32_t *last_activity_ms)
+{
+    in->now_ms = t;
+    bms_core_step(bms, in, out);
+    track_activity(last_activity_ms, in, out);
+}
+
+static void test_bms_idle_balance_cap_4h(void)
+{
+    bms_core_t bms;
+    bms_outputs_t out;
+    bms_core_init(&bms, false, BMS_FAULT_NONE);
+
+    const uint32_t t0 = 1000UL;
+    bms_inputs_t in = make_healthy_inputs(t0, 4088U);
+    set_unbalanced(&in);
+    uint32_t last_act = t0;
+
+    /* Boot + settle into ACTIVE, idle balancing starts */
+    step_idle(&bms, &in, &out, t0, &last_act);
+    step_idle(&bms, &in, &out, t0 + 50UL, &last_act);
+    assert(out.state == BMS_STATE_ACTIVE);
+    assert((out.cellbal1 != 0U) || (out.cellbal2 != 0U));
+    assert(bms.idle_bal_running && !bms.idle_bal_expired);
+    const uint32_t start = bms.idle_bal_start_ms;
+
+    /* Idle balancing stays active up to 4 h - 1 s and blocks sleep */
+    bool saw_cb1 = false, saw_cb2 = false;
+    for (uint32_t dt = 100UL; dt <= BMS_IDLE_BAL_MAX_MS - 1000UL; dt += 10000UL) {
+        step_idle(&bms, &in, &out, start + dt, &last_act);
+        assert((out.cellbal1 != 0U) || (out.cellbal2 != 0U));
+        assert(!bms.idle_bal_expired);
+        assert(!sleep_ok(&in, &out, last_act));
+        saw_cb1 |= (out.cellbal1 != 0U);
+        saw_cb2 |= (out.cellbal2 != 0U);
+    }
+    step_idle(&bms, &in, &out, start + BMS_IDLE_BAL_MAX_MS - 1000UL, &last_act);
+    assert((out.cellbal1 != 0U) || (out.cellbal2 != 0U));
+    assert(!bms.idle_bal_expired && bms.idle_bal_running);
+    assert(!sleep_ok(&in, &out, last_act));
+    assert(saw_cb1 && saw_cb2);
+
+    /* At exactly 4 h: balancing OFF, balancer state cleared */
+    step_idle(&bms, &in, &out, start + BMS_IDLE_BAL_MAX_MS, &last_act);
+    assert(out.cellbal1 == 0U && out.cellbal2 == 0U);
+    assert(bms.idle_bal_expired && !bms.idle_bal_running);
+    assert(bms.balancer.eligible_mask == 0U);
+    assert(bms.balancer.last_cb1 == 0U && bms.balancer.last_cb2 == 0U);
+    /* Stopping balancing is not activity: after the 60 s idle window, sleep is allowed */
+    assert(!sleep_ok(&in, &out, last_act)); /* still inside 60 s idle window */
+    step_idle(&bms, &in, &out, start + BMS_IDLE_BAL_MAX_MS + BMS_SLEEP_IDLE_MS, &last_act);
+    assert(out.cellbal1 == 0U && out.cellbal2 == 0U);
+    assert(sleep_ok(&in, &out, last_act));
+
+    /* Simulated WKT wakeups every 30 s (plus UART/button-style ticks): stays OFF */
+    uint32_t t = in.now_ms;
+    for (int k = 0; k < 200; k++) {
+        t += 30000UL;               /* WKT period */
+        step_idle(&bms, &in, &out, t + 400UL, &last_act); /* after CC settle */
+        assert(out.cellbal1 == 0U && out.cellbal2 == 0U);
+        assert(bms.idle_bal_expired);
+        assert(sleep_ok(&in, &out, last_act));
+        in.button_pressed = true;   /* button wake does not reset the cap */
+        step_idle(&bms, &in, &out, t + 500UL, &last_act);
+        in.button_pressed = false;
+        step_idle(&bms, &in, &out, t + 1000UL, &last_act);
+        assert(out.cellbal1 == 0U && out.cellbal2 == 0U);
+        assert(bms.idle_bal_expired);
+    }
+}
+
+static void expire_idle_balance(bms_core_t *bms, bms_inputs_t *in, bms_outputs_t *out)
+{
+    bms_core_init(bms, false, BMS_FAULT_NONE);
+    *in = make_healthy_inputs(5000UL, 4088U);
+    set_unbalanced(in);
+    bms_core_step(bms, in, out);
+    bms_core_step(bms, in, out);
+    assert(bms->idle_bal_running);
+    uint32_t start = bms->idle_bal_start_ms;
+    for (uint32_t dt = 10000UL; dt < BMS_IDLE_BAL_MAX_MS; dt += 10000UL) {
+        in->now_ms = start + dt;
+        bms_core_step(bms, in, out);
+    }
+    in->now_ms = start + BMS_IDLE_BAL_MAX_MS;
+    bms_core_step(bms, in, out);
+    assert(bms->idle_bal_expired);
+    assert(out->cellbal1 == 0U && out->cellbal2 == 0U);
+}
+
+static void test_bms_idle_balance_cap_reset_by_charger(void)
+{
+    bms_core_t bms;
+    bms_outputs_t out;
+    bms_inputs_t in;
+
+    /* Case A: charger presence pin resets the cap; balancing works while charging */
+    expire_idle_balance(&bms, &in, &out);
+    in.charger_present = true;
+    for (int k = 0; k < 20; k++) {
+        in.now_ms += 50UL;
+        bms_core_step(&bms, &in, &out);
+    }
+    assert(!bms.idle_bal_expired);
+    assert((out.cellbal1 != 0U) || (out.cellbal2 != 0U));
+
+    /* Long charge (6 h) -> still balancing (no cap while charging) */
+    uint32_t chg_start = in.now_ms;
+    for (uint32_t dt = 10000UL; dt <= 6UL * 60UL * 60UL * 1000UL; dt += 10000UL) {
+        in.now_ms = chg_start + dt;
+        bms_core_step(&bms, &in, &out);
+        assert((out.cellbal1 != 0U) || (out.cellbal2 != 0U));
+        assert(!bms.idle_bal_expired);
+    }
+
+    /* Unplug: fresh 4 h idle window */
+    in.charger_present = false;
+    in.now_ms += 50UL;
+    bms_core_step(&bms, &in, &out);
+    assert(bms.idle_bal_running && !bms.idle_bal_expired);
+    uint32_t start = bms.idle_bal_start_ms;
+    assert(start == in.now_ms);
+    for (uint32_t dt = 10000UL; dt <= BMS_IDLE_BAL_MAX_MS - 1000UL; dt += 10000UL) {
+        in.now_ms = start + dt;
+        bms_core_step(&bms, &in, &out);
+        assert((out.cellbal1 != 0U) || (out.cellbal2 != 0U));
+    }
+    in.now_ms = start + BMS_IDLE_BAL_MAX_MS;
+    bms_core_step(&bms, &in, &out);
+    assert(bms.idle_bal_expired);
+    assert(out.cellbal1 == 0U && out.cellbal2 == 0U);
+
+    /* Case B: charging current (> +300 mA) without the presence pin resets the cap */
+    expire_idle_balance(&bms, &in, &out);
+    in.current_ma = BMS_CHG_DETECT_MA + 1;
+    in.now_ms += 50UL;
+    bms_core_step(&bms, &in, &out);
+    assert(!bms.idle_bal_expired);
+    assert((out.cellbal1 != 0U) || (out.cellbal2 != 0U));
+    in.current_ma = 0;
+    in.now_ms += 50UL;
+    bms_core_step(&bms, &in, &out);
+    assert(bms.idle_bal_running && !bms.idle_bal_expired);
+    assert((out.cellbal1 != 0U) || (out.cellbal2 != 0U));
+
+    /* Case C: real discharge current (< -50 mA) resets the cap */
+    expire_idle_balance(&bms, &in, &out);
+    in.current_ma = -(BMS_SLEEP_CURRENT_MA + 1);
+    in.now_ms += 50UL;
+    bms_core_step(&bms, &in, &out);
+    assert(!bms.idle_bal_expired);
+    in.current_ma = 0;
+    in.now_ms += 50UL;
+    bms_core_step(&bms, &in, &out);
+    assert(!bms.idle_bal_expired);
+    assert((out.cellbal1 != 0U) || (out.cellbal2 != 0U));
+}
+
+static void test_bms_idle_balance_natural_finish_allows_sleep(void)
+{
+    bms_core_t bms;
+    bms_outputs_t out;
+    bms_core_init(&bms, false, BMS_FAULT_NONE);
+    bms_inputs_t in = make_healthy_inputs(2000UL, 4088U);
+    set_unbalanced(&in);
+    uint32_t last_act = 2000UL;
+    step_idle(&bms, &in, &out, 2000UL, &last_act);
+    step_idle(&bms, &in, &out, 2050UL, &last_act);
+    assert(bms.idle_bal_running);
+
+    /* Spread closes to <= 10 mV after 1 h: balancing stops, window ends, not expired */
+    for (int i = 0; i < 10; i++) {
+        in.cell_mv[i] = 4085U;
+    }
+    for (uint32_t t = 3600000UL; t <= 3600000UL + 120000UL; t += 50UL) {
+        step_idle(&bms, &in, &out, 2000UL + t, &last_act);
+    }
+    assert(out.cellbal1 == 0U && out.cellbal2 == 0U);
+    assert(!bms.idle_bal_running && !bms.idle_bal_expired);
+    assert(sleep_ok(&in, &out, last_act));
+
+    /* Later a new spread appears while idle: a fresh window starts and balances */
+    set_unbalanced(&in);
+    step_idle(&bms, &in, &out, in.now_ms + 50UL, &last_act);
+    assert((out.cellbal1 != 0U) || (out.cellbal2 != 0U));
+    assert(bms.idle_bal_running && bms.idle_bal_start_ms == in.now_ms);
+}
+
 int main(void)
 {
     printf("Running Ryobi 40V Open BMS host unit tests...\n");
@@ -1273,6 +1502,9 @@ int main(void)
     RUN_TEST(test_bms_deep_sleep_policy);
     RUN_TEST(test_bms_fault_led_timeout_allows_sleep);
     RUN_TEST(test_bms_fet_overtemp_95c_recoverable);
+    RUN_TEST(test_bms_idle_balance_cap_4h);
+    RUN_TEST(test_bms_idle_balance_cap_reset_by_charger);
+    RUN_TEST(test_bms_idle_balance_natural_finish_allows_sleep);
     RUN_TEST(test_ryobi_packet_and_checksum);
     RUN_TEST(test_ryobi_status_encoding);
     RUN_TEST(test_ryobi_timing_and_presence);

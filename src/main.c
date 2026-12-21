@@ -134,6 +134,11 @@ int main(void)
         ntc_status_t cell_ntc = ntc_adc_to_deci_c(adc_cell, &cell_temp_dc);
         ntc_status_t fet_ntc  = ntc_adc_to_deci_c(adc_fet, &fet_temp_dc);
 
+        /* Ryobi charger handshake on PIO0_9, gated by PIO0_8 charger presence (LOW). */
+        bool chg_present = ryobi_presence_update(&presence,
+                                                !hal_gpio_read(PIN_SENSE_CHARGER),
+                                                (uint16_t)LOOP_PERIOD_MS);
+
         bms_inputs_t in = {
             .now_ms          = now,
             .afe_comm_ok     = comm_ok,
@@ -143,7 +148,8 @@ int main(void)
             .cell_temp_dc    = cell_temp_dc,
             .fet_ntc_status  = fet_ntc,
             .fet_temp_dc     = fet_temp_dc,
-            .button_pressed  = hal_button_is_pressed()
+            .button_pressed  = hal_button_is_pressed(),
+            .charger_present = chg_present || !hal_gpio_read(PIN_SENSE_CHARGER)
         };
         for (int i = 0; i < 10; i++) {
             in.cell_mv[i] = sample.cell_mv[i];
@@ -201,10 +207,7 @@ int main(void)
 
         hal_leds_set_mask(out.led_mask);
 
-        /* Ryobi charger handshake on PIO0_9, gated by PIO0_8 charger presence (LOW). */
-        bool chg_present = ryobi_presence_update(&presence,
-                                                !hal_gpio_read(PIN_SENSE_CHARGER),
-                                                (uint16_t)LOOP_PERIOD_MS);
+        /* Charger presence (chg_present) was sampled before the control step above. */
         bool pkt_done = hal_ryobi_tx_take_packet_done();
         if (!chg_present) {
             /* Charger removed: end the charge session so the next plug-in uses

@@ -1,10 +1,10 @@
 # Ryobi 40V Open BMS Firmware (`OP40605` V1.4)
 
-Clean-room, source-available bare-metal C11 firmware (**v0.5**) for the **Ryobi 40V `OP40605`** battery management system (PCB rev **V1.4**, TTI P/N `281337002-01`), built for the **NXP `LPC824M201JHI33`** microcontroller and **TI `BQ7693003`** 10S analog front-end (AFE).
+Clean-room, source-available bare-metal C11 firmware (**v0.6**) for the **Ryobi 40V `OP40605`** battery management system (PCB rev **V1.4**, TTI P/N `281337002-01`), built for the **NXP `LPC824M201JHI33`** microcontroller and **TI `BQ7693003`** 10S analog front-end (AFE).
 
 The firmware was written from scratch using the NXP `LPC82x` User Manual (UM10800), the TI `BQ76930` datasheet, and hardware measurements taken on the bench. The repository contains no proprietary firmware or binaries.
 
-**v0.5 status:** built (`12,612 B`, SHA-256 `d8dff478794029f958b39c3223dd3c5bfef0dea94697abd910f7911acc5c2d92`, `22/22` unit tests, `0` warnings), flashed hands-free and verified on a real `OP40605` V1.4 10S pack. A full charge cycle on a Ryobi charger (`+1.26 A`) terminated cleanly at `4.138 V`/cell with no faults.
+**v0.6 status:** built (`12,776 B`, sectors `0..12`, SHA-256 `e77cb71f4854f6046ed085f4b35327a2ad35bbe34649cd2c1f0ee319973c1942`, `25/25` unit tests, `0` warnings). A full erase/flash/verify/auto-boot was verified live on a real `OP40605` V1.4 10S pack with `scripts/isp_flash.py` (`13/13` sectors, `0` byte differences). v0.6 adds a **4-hour idle balancing cap** (see [Passive cell balancing](#passive-cell-balancing)). v0.5 was also verified on a full charge cycle on a Ryobi charger (`+1.26 A`), which terminated cleanly at `4.138 V`/cell with no faults.
 
 ---
 
@@ -60,7 +60,7 @@ On `OP40605` V1.4 the `BQ76930` `TS1`/`TS2` inputs are tied to fixed `10 kΩ` re
 
 ---
 
-## Firmware Features (v0.5)
+## Firmware Features (v0.6)
 
 ### Charger interface
 - Single-wire pulse protocol on `PIO0_9`, timed by hardware `MRT` channel 0 at `100 µs` ticks; charger presence sensed on `PIO0_8` (active LOW).
@@ -73,6 +73,11 @@ On `OP40605` V1.4 the `BQ76930` `TS1`/`TS2` inputs are tied to fixed `10 kΩ` re
 - Runs while charging and at idle whenever the lowest cell is at least `3.40 V`.
 - Paused under discharge load (`< -500 mA`), above `50 °C` cell temperature, or above `60 °C` MOSFET temperature.
 - Bleeds up to 6 non-adjacent cells at once; adjacent eligible cells alternate every `10 s`.
+- **4-hour idle balancing cap (v0.6):** while a charger is present (or charging current is detected), balancing is not time-limited. At idle (neither charging nor discharging), balancing may run for at most **4 hours** (`14,400,000 ms`, `BMS_IDLE_BAL_MAX_MS`). After 4 hours, `CELLBAL1`/`CELLBAL2` are cleared and idle balancing stays off, so a pack with a large spread still enters Power-Down (`PMU->PCON = 2`) after the normal `60 s` idle timer instead of staying awake indefinitely. The window starts when idle balancing actually begins.
+  - Hardware note: on `OP40605` V1.4 the cell-tap resistors `Rc0–Rc10` (shared by cell sensing and the `BQ76930` internal balance path) are marked `01B` = `1.0 kΩ`, so internal balancing bleeds only about `2 mA` peak (`~1 mA` average with alternating duty). Idle balancing cannot close a large spread on a `6 Ah` pack quickly anyway, so capping it avoids days of awake idle current.
+  - Periodic `WKT` wakeups (every `30 s`), button presses and UART pings do **not** restart the 4-hour timer or clear the cap.
+  - Connecting a charger (charger presence on `PIO0_8` or charging current) or a real discharge (`> 50 mA`) resets the cap, so the next idle period gets a fresh 4-hour window. Balancing while charging is never capped.
+  - If balancing finishes naturally (spread `≤ 10 mV`) before 4 hours, the window ends without expiring and the pack sleeps normally.
 
 ### Protection thresholds
 
@@ -152,12 +157,12 @@ LICENSE                   PolyForm Noncommercial 1.0.0
 Requirements: `arm-none-eabi-gcc`, `gcc`, `make`, Python 3.
 
 ```bash
-make clean && make test     # host unit tests (expect 22/22)
+make clean && make test     # host unit tests (expect 25/25)
 make all                    # build build/ryobi_40v_open_bms.bin (+ checksum patch) and run tests
 make clean && make firmware CONFIG_REQUIRE_BUTTON_WAKE=1   # button-gated wake variant
 ```
 
-The expected v0.5 release binary is `12,612` bytes with SHA-256 `d8dff478794029f958b39c3223dd3c5bfef0dea94697abd910f7911acc5c2d92`. Different compiler versions may produce a different hash.
+The expected v0.6 release binary is `12,776` bytes (sectors `0..12`) with SHA-256 `e77cb71f4854f6046ed085f4b35327a2ad35bbe34649cd2c1f0ee319973c1942`. Different compiler versions may produce a different hash.
 
 ---
 
@@ -221,7 +226,7 @@ python3 scripts/uart_monitor.py --port /dev/cu.usbserial-0001 --wake --log run.c
 
 At boot the firmware prints:
 ```
-# RYOBI-40V-OPEN-BMS v0.5 (OP40605 V1.4 clean-room)
+# RYOBI-40V-OPEN-BMS v0.6 (OP40605 V1.4 clean-room)
 # ms,ST,FLT,LATCH,CHG,DSG,Q12,I_mA,Vpack_mV,C1,C2,C3,C4,C5,C6,C7,C8,C9,C10,RT3_dC,RT1_dC,BAL,S0,C2,A3,A2,SENSE,PKT
 ```
 

@@ -415,10 +415,45 @@ void bms_core_step(bms_core_t *bms, const bms_inputs_t *in, bms_outputs_t *out)
                      ((bms->state == BMS_STATE_ACTIVE) || (bms->state == BMS_STATE_IDLE)) &&
                      (bms->latched_faults == BMS_FAULT_NONE);
 
+    /* v0.6 idle passive-balancing cap (BMS_IDLE_BAL_MAX_MS = 4 h).
+     * Charger present, charging current, or real discharge current clears the cap
+     * and the window timer, so charging always balances and each post-charge /
+     * post-discharge idle period gets a fresh 4 h window. WKT / UART / button
+     * wakes carry none of these, so they never clear idle_bal_expired. */
+    bool bal_charging    = in->charger_present || (in->current_ma > BMS_CHG_DETECT_MA);
+    bool bal_discharging = in->current_ma < -BMS_SLEEP_CURRENT_MA;
+    bool bal_idle        = !bal_charging && !bal_discharging;
+    if (!bal_idle) {
+        bms->idle_bal_running = false;
+        bms->idle_bal_expired = false;
+    } else if (bms->idle_bal_running &&
+               ((uint32_t)(now - bms->idle_bal_start_ms) >= BMS_IDLE_BAL_MAX_MS)) {
+        /* Checked BEFORE balancer_update so cb1 = cb2 = 0 on the exact 4 h tick and
+         * the balancer's eligible_mask / last_cb1 / last_cb2 are cleared. */
+        bms->idle_bal_expired = true;
+        bms->idle_bal_running = false;
+    }
+    if (bal_idle && bms->idle_bal_expired) {
+        allow_bal = false;
+    }
+
     uint8_t cb1 = 0U, cb2 = 0U;
     balancer_update(&bms->balancer, in->cell_mv, in->current_ma,
                     in->cell_temp_dc, in->fet_temp_dc,
                     allow_bal, in->now_ms, &cb1, &cb2);
+
+    if (bal_idle && !bms->idle_bal_expired) {
+        if ((cb1 != 0U) || (cb2 != 0U) || (bms->balancer.eligible_mask != 0U)) {
+            if (!bms->idle_bal_running) {
+                bms->idle_bal_running  = true;
+                bms->idle_bal_start_ms = now;
+            }
+        } else {
+            /* Finished naturally (spread <= 10 mV) or not balancing: window idle,
+             * idle_bal_expired stays false so the pack sleeps normally. */
+            bms->idle_bal_running = false;
+        }
+    }
 
     /* ---------------- 5. LED display (stock-style fuel gauge) ----------------
      * Faults: per-fault 4-LED code (see bms_fault_led_pattern / table in bms_core.h),

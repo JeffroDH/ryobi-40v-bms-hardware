@@ -69,6 +69,11 @@
 #define BMS_FAULT_LED_SLOW_MS       500UL   /* recoverable fault code blink half-period */
 #define BMS_FAULT_LED_SHOW_MS       10000UL /* fault code shown this long after fault entry / button press */
 
+/* Idle passive-balancing cap (v0.6): while neither charging nor discharging,
+ * passive balancing may run for at most 4 h. After that it stays off (so the
+ * pack can Power-Down) until a charger or real charge/discharge current is seen. */
+#define BMS_IDLE_BAL_MAX_MS         (4UL * 60UL * 60UL * 1000UL) /* 14400000 ms = 4 h */
+
 /* Deep-Sleep policy */
 #define BMS_SLEEP_IDLE_MS           60000UL /* stay awake this long after boot / activity / UART RX */
 #define BMS_SLEEP_CURRENT_MA        50      /* |I| above this = active charge/discharge */
@@ -132,6 +137,7 @@ typedef struct {
     ntc_status_t fet_ntc_status;
     int16_t  fet_temp_dc;
     bool     button_pressed;
+    bool     charger_present;   /* debounced PIO0_8 charger presence */
 } bms_inputs_t;
 
 typedef struct {
@@ -192,6 +198,9 @@ typedef struct {
     bool     fault_led_prev;
     uint32_t fault_led_start_ms;
     balancer_t balancer;
+    bool     idle_bal_running;  /* idle balancing window timer running */
+    bool     idle_bal_expired;  /* idle balancing cap reached; idle balancing held off */
+    uint32_t idle_bal_start_ms; /* start of the current idle balancing window */
 } bms_core_t;
 
 void bms_core_init(bms_core_t *bms, bool require_button_wake, uint32_t boot_latched_faults);

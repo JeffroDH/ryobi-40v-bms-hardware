@@ -33,28 +33,43 @@ The firmware was written from scratch using the NXP `LPC82x` User Manual (UM1080
 
 ### `LPC824M201JHI33` (HVQFN33) Pinout
 
-| `U1` Pin | Signal | Board Function | Notes |
+Physical layout: HVQFN33 has 8 pins per side, numbered counterclockwise from the Pin 1 index dot (top view): Side 1 = Pins 1–8, Side 2 = Pins 9–16, Side 3 = Pins 17–24, Side 4 = Pins 25–32. Pin 33 is the center exposed thermal pad (`VSS`). Pin numbers below are from NXP LPC82x Product Data Sheet Rev. 1.5, Fig. 5 and Table 3, and match the 16 `U1` pins verified by continuity on `OP40605` V1.4.
+
+| `U1` Pin | `LPC824` Signal | Direction / Role | `OP40605` V1.4 Function & Notes |
 | --- | --- | --- | --- |
-| **Pin 2** | `PIO0_12` | `ISP` (active LOW) | Hold LOW during reset/power-up to enter the UART ISP bootloader |
-| **Pin 3** | `PIO0_5` | `RESETN` (active LOW) | Exposed on `SWD2` pin 3 |
-| **Pin 4** | `PIO0_4` | `U0_TXD` | `SWD2` TX; 115200 baud telemetry and ISP |
-| **Pin 6** | `PIO0_3` | `SWCLK` | `SWD2`; kept enabled |
-| **Pin 7** | `PIO0_2` | `SWDIO` | `SWD2`; kept enabled |
-| Pin 8 | `PIO0_11` | `I2C0_SDA` | To `BQ76930` |
-| Pin 9 | `PIO0_10` | `I2C0_SCL` | To `BQ76930` |
-| **Pin 15** | `PIO0_15` | `Q12` DSG-kill gate | HIGH clamps `BQ76930` `DSG` to `0 V`; LOW releases |
-| Pin 19 / 20 / 33 | `VDD` / `VREFN` / `VSS` | Power and ground | 3.3 V rail, analog/thermal ground |
-| **Pin 24** | `PIO0_0` | `U0_RXD` | `SWD2` RX; also a Power-Down wake source |
-| **Pin 25** | `PIO0_14` | `ADC2` (`RT1`) | MOSFET/connector-side NTC |
-| **Pin 26** | `PIO0_23` | `ADC3` (`RT3`) | Pack-bottom cell NTC via `R18` |
-| — | `PIO0_13` | Fuel-gauge button | Active LOW |
-| — | `PIO0_9` | Charger comms TX | Single-wire pulse output to the charger |
-| — | `PIO0_8` | Charger presence | Active LOW |
-| — | `PIO0_25`, `PIO0_1` | Tool / interlock sense | Active LOW |
-| — | `PIO0_19` | `BQ76930` `ALERT` | Active HIGH |
-| — | `PIO0_16` | `BQ76930` `TS1` wake pulse | HIGH 60 ms at boot |
-| — | `PIO0_24` | Power/enable output | Driven HIGH at boot and held HIGH in sleep |
-| LEDs | `PIO0_22`, `PIO0_21`, `PIO0_20`, `PIO0_7` | Fuel-gauge LED1–LED4 | Active LOW; LED1 = bottom bar, LED4 = top bar |
+| 1 | `PIO0_13` / `ADC_10` | Input | Fuel-gauge button, active LOW (external pull-up); wake source. A 5 s hold clears a latched fault when safe |
+| 2 | `PIO0_12` | Input (`ISP`, active LOW) | Hold LOW during reset/power-up to enter the UART ISP bootloader |
+| 3 | `RESET` / `PIO0_5` | Input (`RESETN`, active LOW) | Exposed on `SWD2` pin 3; kept enabled |
+| 4 | `PIO0_4` / `ADC_11` / `TRSTN` | Output | `U0_TXD` (`SWD2` TX); 115200 baud telemetry and ISP |
+| 5 | `PIO0_28` / `WKTCLKIN` | — | Unused by firmware (the WKT uses the internal 10 kHz low-power oscillator) |
+| 6 | `SWCLK` / `PIO0_3` / `TCK` | Input | `SWCLK` (`SWD2`); kept enabled |
+| 7 | `SWDIO` / `PIO0_2` / `TMS` | In/Out | `SWDIO` (`SWD2`); kept enabled |
+| 8 | `PIO0_11` / `I2C0_SDA` | Open-drain In/Out | `I2C0_SDA` to `BQ76930` |
+| 9 | `PIO0_10` / `I2C0_SCL` | Open-drain In/Out | `I2C0_SCL` to `BQ76930` |
+| 10 | `PIO0_16` | Output | `BQ76930` `TS1` wake pulse: HIGH 60 ms at boot, then LOW |
+| 11 | `PIO0_27` | — | Unused by firmware |
+| 12 | `PIO0_26` | — | Unused by firmware |
+| 13 | `PIO0_25` | Input | Load/tool sense, active LOW; wake source |
+| 14 | `PIO0_24` | Output | Power/enable output, driven HIGH at boot and held HIGH in sleep |
+| 15 | `PIO0_15` | Output | `Q12` DSG-kill clamp gate: HIGH clamps `BQ76930` `DSG` to `0 V`; LOW releases |
+| 16 | `PIO0_1` / `ACMP_I2` / `CLKIN` | Input | Tool / interlock sense, active LOW |
+| 17 | `PIO0_9` / `XTALOUT` | Output | Charger comms TX: single-wire pulse output to the charger, idle LOW; transmits only while a charger is present on `PIO0_8` |
+| 18 | `PIO0_8` / `XTALIN` | Input | Charger presence, active LOW; wake source |
+| 19 | `VDD` | Power | 3.3 V supply from `HT7533` (`U4`) |
+| 20 | `VREFN` | ADC negative reference | Analog ground (`GND`) |
+| 21 | `VREFP` | ADC positive reference | ADC positive reference (must be ≤ `VDD`); board connection not separately documented |
+| 22 | `PIO0_7` / `ADC_0` | Output | `LED4` (top bar), active LOW |
+| 23 | `PIO0_6` / `ADC_1` / `VDDCMP` | Output | NTC bias rail for `RT1` & `RT3`, driven HIGH when awake |
+| 24 | `PIO0_0` / `ACMP_I1` / `TDO` | Input | `U0_RXD` (`SWD2` RX); also a Power-Down wake source |
+| 25 | `PIO0_14` / `ACMP_I3` / `ADC_2` | Analog input | `ADC_2` (`RT1`), MOSFET/connector-side NTC |
+| 26 | `PIO0_23` / `ADC_3` / `ACMP_I4` | Analog input | `ADC_3` (`RT3`), pack-bottom cell NTC via `R18` |
+| 27 | `PIO0_22` / `ADC_4` | Output | `LED1` (bottom bar), active LOW |
+| 28 | `PIO0_21` / `ADC_5` | Output | `LED2`, active LOW |
+| 29 | `PIO0_20` / `ADC_6` | Output | `LED3`, active LOW |
+| 30 | `PIO0_19` / `ADC_7` | Input | `BQ76930` `ALERT`, active HIGH; wake source |
+| 31 | `PIO0_18` / `ADC_8` | — | Unused by firmware |
+| 32 | `PIO0_17` / `ADC_9` | — | Unused by firmware |
+| 33 | `VSS` (exposed thermal pad) | Ground | Center pad, `GND` |
 
 On `OP40605` V1.4 the `BQ76930` `TS1`/`TS2` inputs are tied to fixed `10 kΩ` resistors, so real temperatures come from the LPC824 ADC: `RT3` (cells, `ADC3`) and `RT1` (MOSFETs, `ADC2`). v0.5 bench checks confirmed these two are not swapped.
 

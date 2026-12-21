@@ -12,8 +12,8 @@
  *   PIO0_9   pack -> charger pulse TX. Push-pull output, idle LOW.
  *   PIO0_8   charger presence sense, active LOW. Stock arms on the falling edge
  *            (charger inserted) and treats the line HIGH for >= 500 ms as removed.
- *   PIO0_25  secondary sense (load/tool), active LOW; not used for charger TX.
- *   PIO0_1   secondary sense/interlock, active LOW; not used for charger TX.
+ *   PIO0_25  secondary sense (load/tool), active HIGH (idles LOW); not used for charger TX.
+ *   PIO0_1   secondary sense/interlock, active HIGH (idles LOW); not used for charger TX.
  *
  * Trigger
  *   The pack transmits only while a charger is present on PIO0_8 (LOW) and the

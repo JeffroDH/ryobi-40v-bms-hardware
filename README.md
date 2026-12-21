@@ -1,10 +1,10 @@
 # Ryobi 40V Open BMS Firmware (`OP40605` V1.4)
 
-Clean-room, source-available bare-metal C11 firmware (**v0.6**) for the **Ryobi 40V `OP40605`** battery management system (PCB rev **V1.4**, TTI P/N `281337002-01`), built for the **NXP `LPC824M201JHI33`** microcontroller and **TI `BQ7693003`** 10S analog front-end (AFE).
+Clean-room, source-available bare-metal C11 firmware (**v0.7**) for the **Ryobi 40V `OP40605`** battery management system (PCB rev **V1.4**, TTI P/N `281337002-01`), built for the **NXP `LPC824M201JHI33`** microcontroller and **TI `BQ7693003`** 10S analog front-end (AFE).
 
 The firmware was written from scratch using the NXP `LPC82x` User Manual (UM10800), the TI `BQ76930` datasheet, and hardware measurements taken on the bench. The repository contains no proprietary firmware or binaries.
 
-**v0.6 status:** built (`12,776 B`, sectors `0..12`, SHA-256 `e77cb71f4854f6046ed085f4b35327a2ad35bbe34649cd2c1f0ee319973c1942`, `25/25` unit tests, `0` warnings). A full erase/flash/verify/auto-boot was verified live on a real `OP40605` V1.4 10S pack with `scripts/isp_flash.py` (`13/13` sectors, `0` byte differences). v0.6 adds a **4-hour idle balancing cap** (see [Passive cell balancing](#passive-cell-balancing)). v0.5 was also verified on a full charge cycle on a Ryobi charger (`+1.26 A`), which terminated cleanly at `4.138 V`/cell with no faults.
+**v0.7 status (current release):** built (`12,892 bytes`, 13 sectors `0..12`, SHA-256 `23c8bd390ca234c5890e9bb1e5d2fdae09683173a9990fcc7288e1137ede85e0`, `CRP = 0xFFFFFFFF`, `25/25` unit tests passing, `0` warnings). A full erase/flash/verify/auto-boot was verified live on a real `OP40605` V1.4 10S pack with `scripts/isp_flash.py` (`13/13` sectors, `0` byte differences). v0.7 fixes **Power-Down sleep**: the tool/load sense inputs `PIO0_25` and `PIO0_1` are now treated as **active-HIGH**, and the `BQ76930` coulomb counter's in-flight conversion is drained before sleep (see [Low-power Power-Down sleep](#low-power-power-down-sleep)). v0.6 added a **4-hour idle balancing cap** (see [Passive cell balancing](#passive-cell-balancing)). v0.5 was also verified on a full charge cycle on a Ryobi charger (`+1.26 A`), which terminated cleanly at `4.138 V`/cell with no faults.
 
 ---
 
@@ -49,10 +49,10 @@ Physical layout: HVQFN33 has 8 pins per side, numbered counterclockwise from the
 | 10 | `PIO0_16` | Output | `BQ76930` `TS1` wake pulse: HIGH 60 ms at boot, then LOW |
 | 11 | `PIO0_27` | — | Unused by firmware |
 | 12 | `PIO0_26` | — | Unused by firmware |
-| 13 | `PIO0_25` | Input | Load/tool sense, active LOW; wake source |
+| 13 | `PIO0_25` | Input | Load/tool sense, **active HIGH** (idles LOW on `OP40605` V1.4); wake source (`PININT2`, rising edge) |
 | 14 | `PIO0_24` | Output | Power/enable output, driven HIGH at boot and held HIGH in sleep |
 | 15 | `PIO0_15` | Output | `Q12` DSG-kill clamp gate: HIGH clamps `BQ76930` `DSG` to `0 V`; LOW releases |
-| 16 | `PIO0_1` / `ACMP_I2` / `CLKIN` | Input | Tool / interlock sense, active LOW |
+| 16 | `PIO0_1` / `ACMP_I2` / `CLKIN` | Input | Tool / interlock sense, **active HIGH** (idles LOW on `OP40605` V1.4) |
 | 17 | `PIO0_9` / `XTALOUT` | Output | Charger comms TX: single-wire pulse output to the charger, idle LOW; transmits only while a charger is present on `PIO0_8` |
 | 18 | `PIO0_8` / `XTALIN` | Input | Charger presence, active LOW; wake source |
 | 19 | `VDD` | Power | 3.3 V supply from `HT7533` (`U4`) |
@@ -75,7 +75,7 @@ On `OP40605` V1.4 the `BQ76930` `TS1`/`TS2` inputs are tied to fixed `10 kΩ` re
 
 ---
 
-## Firmware Features (v0.6)
+## Firmware Features (v0.7)
 
 ### Charger interface
 - Single-wire pulse protocol on `PIO0_9`, timed by hardware `MRT` channel 0 at `100 µs` ticks; charger presence sensed on `PIO0_8` (active LOW).
@@ -144,9 +144,10 @@ Hold the fuel-gauge button (`PIO0_13`) continuously for **5 seconds**. The latch
 
 ### Low-power Power-Down sleep
 - After `60 s` without activity the `LPC824` enters **Power-Down** (`PMU->PCON = 2`), the lowest-draw sleep mode that keeps SRAM, GPIO state and wake logic.
-- It stays awake while balancing is active, while charging or discharging (`|I| > 50 mA`), while the charger, a tool or the button is active, while LEDs are lit, or for `< 60 s` after boot, activity or a UART byte. Because balancing keeps it awake, the pack finishes balancing (spread `≤ 10 mV`) before sleeping.
-- Before sleep the `BQ76930` coulomb counter (`CC_EN`) is turned off and `CC_READY` cleared so `ALERT` does not fire every 250 ms. `CHG`/`DSG` stay in their commanded state and `PIO0_24` stays HIGH, so 2-pin tools still get power instantly, and the BQ hardware protections stay active.
-- Wake sources: `PIN_INT0..4` on the button (`PIO0_13`), charger (`PIO0_8`), tool sense (`PIO0_25`), `BQ76930` `ALERT` (`PIO0_19`) and UART RX (`PIO0_0`), plus the wake timer (`WKT`) every `30 s` to check for steady 2-pin loads.
+- It stays awake while balancing is active, while charging or discharging (`|I| > 50 mA`), while the charger, a tool or the button is active, while LEDs are lit, or for `< 60 s` after boot, activity or a UART byte. The charger sense `PIO0_8` is active LOW. **v0.7:** the tool/load sense inputs `PIO0_25` (`U1` Pin 13) and `PIO0_1` (`U1` Pin 16) are **active HIGH**; on `OP40605` V1.4 both idle LOW (telemetry `SENSE=2` at rest, bit1 = `PIO0_8` HIGH). Earlier versions treated them as active LOW, so the firmware always saw a tool as present and never reached Power-Down. Because balancing keeps it awake, the pack finishes balancing (spread `≤ 10 mV`) before sleeping.
+- Before sleep the `BQ76930` coulomb counter (`CC_EN`) is turned off and `CC_READY` cleared so `ALERT` does not fire every 250 ms. **v0.7 `CC_EN` drain:** a 250 ms coulomb-counter conversion already in flight when `CC_EN` is cleared still completes and sets `CC_READY`, which raises `ALERT` and woke the MCU about `0.15–0.20 s` after every `# SLEEP`. After clearing `CC_EN`, v0.7 now polls `SYS_STAT` for up to `270 ms` for that final conversion, then clears `CC_READY` and checks that `ALERT` (`PIO0_19`) is LOW before entering Power-Down (`PMU->PCON = 2`). If the I2C read fails, a BQ fault flag (`SCD`/`OCD`/`OV`/`UV`/`DEVICE_XREADY`) is set, or `ALERT` stays HIGH, sleep is aborted, continuous `CC_EN` is re-enabled and the pack stays awake. `CHG`/`DSG` stay in their commanded state and `PIO0_24` stays HIGH, so 2-pin tools still get power instantly, and the BQ hardware protections stay active.
+- Wake sources: `PIN_INT0..4` on the button (`PIO0_13`, falling), charger (`PIO0_8`, falling), tool sense (`PIO0_25`, rising since v0.7), `BQ76930` `ALERT` (`PIO0_19`, rising) and UART RX (`PIO0_0`, falling), plus the wake timer (`WKT`) every `30 s` to check for steady 2-pin loads.
+- **v0.7 live verification** on a real `OP40605` V1.4 10S pack (`40.813 V`, cells `4077–4086 mV`, `BAL=000`, no faults): `# SLEEP` about `62 s` after boot, then `33.25 s` of complete silence with `0` spurious `ALERT` wakes, then `# WAKE WKT`, one telemetry frame, and `# SLEEP` again about `0.9 s` later. The `33 s` interval instead of `30 s` is within the tolerance of the LPC824 internal 10 kHz low-power oscillator.
 - The first UART byte sent to a sleeping pack only wakes it; the flashing script accounts for this.
 
 ### Debug
@@ -177,7 +178,7 @@ make all                    # build build/ryobi_40v_open_bms.bin (+ checksum pat
 make clean && make firmware CONFIG_REQUIRE_BUTTON_WAKE=1   # button-gated wake variant
 ```
 
-The expected v0.6 release binary is `12,776` bytes (sectors `0..12`) with SHA-256 `e77cb71f4854f6046ed085f4b35327a2ad35bbe34649cd2c1f0ee319973c1942`. Different compiler versions may produce a different hash.
+The expected v0.7 release binary is `12,892` bytes (13 sectors, `0..12`) with SHA-256 `23c8bd390ca234c5890e9bb1e5d2fdae09683173a9990fcc7288e1137ede85e0`. Different compiler versions may produce a different hash.
 
 ---
 
@@ -241,7 +242,7 @@ python3 scripts/uart_monitor.py --port /dev/cu.usbserial-0001 --wake --log run.c
 
 At boot the firmware prints:
 ```
-# RYOBI-40V-OPEN-BMS v0.6 (OP40605 V1.4 clean-room)
+# RYOBI-40V-OPEN-BMS v0.7 (OP40605 V1.4 clean-room)
 # ms,ST,FLT,LATCH,CHG,DSG,Q12,I_mA,Vpack_mV,C1,C2,C3,C4,C5,C6,C7,C8,C9,C10,RT3_dC,RT1_dC,BAL,S0,C2,A3,A2,SENSE,PKT
 ```
 

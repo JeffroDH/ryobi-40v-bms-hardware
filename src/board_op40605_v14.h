@@ -57,9 +57,9 @@
 
 /* Verified sense input pins (exact function per pin needs bench confirmation) */
 /* TODO(hw-verify): Confirm exact assignment & polarity of PIO0_25, PIO0_8, PIO0_1 */
-#define PIN_SENSE_LOAD                  25U  /* U1 Pin 13: PIO0_25 */
+#define PIN_SENSE_LOAD                  25U  /* U1 Pin 13: PIO0_25, active-HIGH (idles LOW on OP40605 V1.4) */
 #define PIN_SENSE_CHARGER               8U   /* U1 Pin 18: PIO0_8  */
-#define PIN_SENSE_INTERLOCK             1U   /* U1 Pin 16: PIO0_1  */
+#define PIN_SENSE_INTERLOCK             1U   /* U1 Pin 16: PIO0_1,  active-HIGH (idles LOW on OP40605 V1.4) */
 
 /* ---------------- Pins Requiring Quick PCB Continuity Verification ---------------- */
 

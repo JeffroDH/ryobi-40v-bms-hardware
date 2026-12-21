@@ -222,7 +222,7 @@ typedef struct {
     bool        woke_from_sleep;    /* a wake happened and its CC settle window may still apply */
     int32_t     current_ma;
     bool        charger_present;    /* PIO0_8 LOW */
-    bool        tool_sense_active;  /* PIO0_25 LOW or PIO0_1 LOW */
+    bool        tool_sense_active;  /* PIO0_25 HIGH or PIO0_1 HIGH (active-HIGH on OP40605 V1.4) */
     bool        button_pressed;     /* PIO0_13 LOW */
     uint8_t     led_mask;
     uint8_t     cellbal1;

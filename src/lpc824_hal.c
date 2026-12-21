@@ -758,7 +758,7 @@ void bq76930_platform_delay_ms(uint32_t ms)
  * Wake sources:
  *   PININT0 PIO0_13 falling  fuel-gauge button
  *   PININT1 PIO0_8  falling  charger plug-in
- *   PININT2 PIO0_25 falling  4-pin tool plug-in
+ *   PININT2 PIO0_25 rising   4-pin tool plug-in (active-HIGH, idles LOW)
  *   PININT3 PIO0_19 rising   BQ76930 ALERT (hardware fault)
  *   PININT4 PIO0_0  falling  UART0 RXD start bit
  *   WKT     30 s periodic (10 kHz low-power oscillator)
@@ -838,8 +838,8 @@ void hal_sleep_init(void)
     PINT_ISEL = 0UL;                       /* all edge-sensitive */
     PINT_CIENR = PINT_WAKE_MASK;
     PINT_CIENF = PINT_WAKE_MASK;
-    PINT_SIENF = (1UL << 0) | (1UL << 1) | (1UL << 2) | (1UL << 4); /* falling */
-    PINT_SIENR = (1UL << 3);                                        /* ALERT rising */
+    PINT_SIENF = (1UL << 0) | (1UL << 1) | (1UL << 4);               /* falling: BTN, CHG, UART */
+    PINT_SIENR = (1UL << 2) | (1UL << 3);                            /* rising: TOOL (PIO0_25), ALERT */
     pint_clear_all();
 
     /* Low-power oscillator for the WKT */

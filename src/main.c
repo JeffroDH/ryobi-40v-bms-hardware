@@ -235,10 +235,11 @@ int main(void)
         /* ---------------- Deep-Sleep policy ---------------- */
         {
             bool chg_pin_low  = !hal_gpio_read(PIN_SENSE_CHARGER);
-            bool tool_low     = !hal_gpio_read(PIN_SENSE_LOAD) || !hal_gpio_read(PIN_SENSE_INTERLOCK);
+            /* PIO0_25 / PIO0_1 are active-HIGH on OP40605 V1.4 (both idle LOW, SENSE=2). */
+            bool tool_active  = hal_gpio_read(PIN_SENSE_LOAD) || hal_gpio_read(PIN_SENSE_INTERLOCK);
             bool btn_low      = hal_button_is_pressed();
             int32_t imag      = (in.current_ma < 0) ? -in.current_ma : in.current_ma;
-            if ((imag > BMS_SLEEP_CURRENT_MA) || chg_pin_low || chg_present || tool_low ||
+            if ((imag > BMS_SLEEP_CURRENT_MA) || chg_pin_low || chg_present || tool_active ||
                 btn_low || (out.cellbal1 != 0U) || (out.cellbal2 != 0U) ||
                 (out.led_mask != 0U)) {
                 last_activity_ms = now;
@@ -251,7 +252,7 @@ int main(void)
                 .woke_from_sleep  = woke_from_sleep,
                 .current_ma       = in.current_ma,
                 .charger_present  = chg_pin_low || chg_present,
-                .tool_sense_active = tool_low,
+                .tool_sense_active = tool_active,
                 .button_pressed   = btn_low,
                 .led_mask         = out.led_mask,
                 .cellbal1         = out.cellbal1,
@@ -268,6 +269,40 @@ int main(void)
                     bq76930_write_reg(&afe, BQ_REG_SYS_CTRL2, (uint8_t)(ctrl2 & (uint8_t)~BQ_CTRL2_CC_EN))) {
                     (void)bq76930_clear_sys_stat(&afe, BQ_STAT_CC_READY);
 
+                    /* A conversion already in flight when CC_EN was cleared still
+                     * completes (up to 250 ms later) and sets CC_READY, which raises
+                     * ALERT and would wake us straight back up (# WAKE ALERT loop).
+                     * Drain it: poll SYS_STAT for up to 270 ms. */
+                    bool sleep_ok = true;
+                    for (uint32_t waited_ms = 0U; waited_ms < 270U; waited_ms += 5U) {
+                        uint8_t st = 0U;
+                        hal_delay_ms(5U);
+                        hal_wwdt_feed();
+                        if (!bq76930_read_reg(&afe, BQ_REG_SYS_STAT, &st)) {
+                            sleep_ok = false; /* I2C error: let the main loop recover */
+                            break;
+                        }
+                        if ((st & (BQ_STAT_SCD | BQ_STAT_OCD | BQ_STAT_OV |
+                                   BQ_STAT_UV | BQ_STAT_DEVICE_XREADY)) != 0U) {
+                            sleep_ok = false; /* real AFE fault: handle it awake */
+                            break;
+                        }
+                        if ((st & BQ_STAT_CC_READY) != 0U) {
+                            /* Final in-flight conversion finished; clear it. */
+                            (void)bq76930_clear_sys_stat(&afe, BQ_STAT_CC_READY);
+                            break;
+                        }
+                    }
+                    if (sleep_ok && hal_gpio_read(PIN_AFE_ALERT)) {
+                        sleep_ok = false; /* ALERT still HIGH: would wake immediately */
+                    }
+                    if (!sleep_ok) {
+                        /* Abort sleep: re-enable continuous CC and stay awake. */
+                        if (bq76930_read_reg(&afe, BQ_REG_SYS_CTRL2, &ctrl2)) {
+                            (void)bq76930_write_reg(&afe, BQ_REG_SYS_CTRL2,
+                                                    (uint8_t)(ctrl2 | BQ_CTRL2_CC_EN));
+                        }
+                    } else {
                     hal_uart0_puts("# SLEEP\r\n");
                     uint32_t wf = hal_deep_sleep();
 
@@ -293,6 +328,7 @@ int main(void)
                     if ((wf & HAL_WAKE_UART) != 0UL)    { hal_uart0_puts(" UART"); }
                     if ((wf & HAL_WAKE_WKT) != 0UL)     { hal_uart0_puts(" WKT"); }
                     hal_uart0_puts("\r\n");
+                    }
                 }
             }
         }

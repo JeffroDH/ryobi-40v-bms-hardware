@@ -164,7 +164,7 @@ tools/patch_checksum.py   Post-build NXP vector checksum + CRP/size checks
 tests/test_bms.c          Host unit tests
 scripts/isp_flash.py      Safe UART ISP flasher (stdlib only)
 scripts/uart_monitor.py   UART telemetry monitor/decoder (stdlib only)
-LICENSE                   PolyForm Perimeter 1.0.0
+LICENSE                   PolyForm Perimeter 1.0.1
 ```
 
 ## Building and Testing
@@ -271,6 +271,6 @@ Sleep log lines:
 
 ## License
 
-Licensed under the **PolyForm Perimeter License 1.0.0** (`PolyForm-Perimeter-1.0.0`), Copyright 2026 Jeffery Hogan. The software is free to use, modify, and share, including for personal and internal business use; you may not use it to sell or offer a competing product or service whose value comes from this software (such as selling pre-flashed boards or paid flashing services) without written permission from Jeffery Hogan. See [LICENSE](LICENSE) and <https://polyformproject.org/licenses/perimeter/1.0.0/>.
+Licensed under the **PolyForm Perimeter License 1.0.1** (`PolyForm-Perimeter-1.0.1`), Copyright 2026 Jeffery Hogan. The software is free to use, modify, and share, including for personal and internal business use; you may not use it to sell or offer a competing product or service whose value comes from this software (such as selling pre-flashed boards or paid flashing services) without written permission from Jeffery Hogan. See [LICENSE](LICENSE) and <https://polyformproject.org/licenses/perimeter/1.0.1>.
 
 This is an independent project and is not affiliated with or endorsed by Ryobi or TTI.

@@ -1,107 +1,256 @@
-# Ryobi 40V BMS Hardware Notes (`OP40605` V1.4)
+# Ryobi 40V Open BMS Firmware (`OP40605` V1.4)
 
-Hardware reverse-engineering documentation for the **Ryobi 40V `OP40605`** battery management system (PCB rev **V1.4**, TTI P/N `281337002-01`), based on the **NXP `LPC824M201JHI33`** microcontroller and **TI `BQ7693003`** 10-series analog front-end (AFE).
+Clean-room, open-source bare-metal C11 firmware (**v0.5**) for the **Ryobi 40V `OP40605`** battery management system (PCB rev **V1.4**, TTI P/N `281337002-01`), built for the **NXP `LPC824M201JHI33`** microcontroller and **TI `BQ7693003`** 10S analog front-end (AFE).
 
-> **Documentation only — no proprietary firmware or binaries are hosted in this repository.** All measurements, pinouts, and circuit traces below were verified directly on bench hardware in preparation for clean-room open-source firmware.
+The firmware was written from scratch using the NXP `LPC82x` User Manual (UM10800), the TI `BQ76930` datasheet, and hardware measurements taken on the bench. The repository contains no proprietary firmware or binaries.
+
+**v0.5 status:** built (`12,612 B`, SHA-256 `d8dff478794029f958b39c3223dd3c5bfef0dea94697abd910f7911acc5c2d92`, `22/22` unit tests, `0` warnings), flashed hands-free and verified on a real `OP40605` V1.4 10S pack. A full charge cycle on a Ryobi charger (`+1.26 A`) terminated cleanly at `4.138 V`/cell with no faults.
 
 ---
 
-## Hardware Overview
+## Safety Warning
+
+- A 10S Li-ion pack (`40 V` nominal, `42 V` max) stores a lot of energy and can deliver very high short-circuit currents. A short can weld tools, burn wires, and start a fire.
+- The `HT7533` 3.3 V regulator (`U4`) is **not short-circuit protected**. Its input (middle pin/tab) sits at about `11.6–11.85 V` and stays powered while the MCU is held in reset.
+- **Never connect the USB-UART adapter's `3.3 V` (or `5 V`) pin to the board.** Wire only `TXD`, `RXD` and `GND`. The adapters used here are 3.3 V TTL only, not RS-232.
+- Keep probes and jumper wires from touching the pack `+` terminal or cell tabs. Use insulated clips, and disconnect the pack or isolate the board carefully when reworking it.
+- This firmware controls safety-critical charge and discharge paths. Use it at your own risk and verify behavior on your own board before relying on it.
+
+---
+
+## Verified Hardware (`OP40605` V1.4)
 
 | Component | Part / Verified Details |
 | --- | --- |
 | **Target PCB** | Ryobi 40V `OP40605`, PCB rev `V1.4` (TTI P/N `281337002-01`) |
-| **MCU (`U1`)** | NXP `LPC824M201JHI33` (HVQFN33, Part ID `0x8241`, Bootloader `13.1`) |
-| **Donor MCU Compatibility** | The Ryobi `OP40601` BMS uses the same `LPC824` controller and can serve as a direct donor MCU |
-| **AFE (`U6`)** | TI `BQ7693003` (30-TSSOP, 10S cell monitor / protector, I2C address `0x08`) |
-| **3.3 V Regulator (`U4`)** | `HT7533` LDO (SOT-89); middle pin (`VIN` / tab) measures `~11.6–11.85 V` and stays powered during MCU `RESET` |
+| **MCU (`U1`)** | NXP `LPC824M201JHI33` (HVQFN33, 32 KB flash, 8 KB SRAM, Part ID `0x8241` / `33345`) |
+| **Donor MCU** | The Ryobi `OP40601` BMS uses the same `LPC824` and can serve as a donor MCU |
+| **AFE (`U6`)** | TI `BQ7693003` (30-TSSOP, 10S, I2C address `0x08`, CRC-8 enabled) |
+| **Current shunt (`RS1`)** | Marked `R001 3%` = `1.0 mΩ` (`1000 µΩ`) |
+| **3.3 V regulator (`U4`)** | `HT7533` LDO (SOT-89), **not short-circuit protected**; `VIN` ≈ `11.6–11.85 V` |
 | **Discharge MOSFETs** | `Q14–Q16`, driven from `TP21` (`~9.8–10 V` when ON) through `33 Ω` gate resistors (`R60–R62`) |
-| **Charge Gate Path** | `BQ76930` Pin 2 (`CHG`) → `TP19` → `Q11` → `D11` |
+| **DSG-kill clamp** | `Q12` clamps `BQ76930` Pin 1 (`DSG`) to `0 V` when `PIO0_15` is HIGH |
 
----
+### `LPC824M201JHI33` (HVQFN33) Pinout
 
-## Verified `LPC824M201JHI33` (HVQFN33) Pinout
-
-| Physical Pin | Signal | Board Function | Verified Notes |
+| `U1` Pin | Signal | Board Function | Notes |
 | --- | --- | --- | --- |
-| **Pin 2** | `PIO0_12` | `ISP` (active LOW) | Pull LOW during reset/power-up to enter UART ISP bootloader |
-| **Pin 3** | `PIO0_5` | `RESET` (active LOW) | Exposed on `SWD2` pin 3 |
-| **Pin 4** | `PIO0_4` | `U0_TXD` | Exposed on `SWD2` TX (`115200` baud ISP / telemetry) |
-| **Pin 6** | `PIO0_3` | `SWCLK` | Exposed on `SWD2` header |
-| **Pin 7** | `PIO0_2` | `SWDIO` | Exposed on `SWD2` header |
-| **Pin 15** | `PIO0_15` | **`Q12` `DSG`-kill clamp gate** | **HIGH (`3.3 V`) clamps `BQ76930` Pin 1 (`DSG`) hard to `0 V`; LOW (`0 V`) releases `DSG`** |
-| **Pin 19 / 20 / 33** | `VDD` / `VREFN` / `VSS` | Power & Ground | `3.3 V` supply, analog reference ground, and thermal pad ground |
-| **Pin 24** | `PIO0_0` | `U0_RXD` | Exposed on `SWD2` RX (`115200` baud ISP) |
-| **Pin 25** | `PIO0_14` | `ADC2` (`RT1` NTC) | On-board MOSFET / connector-side NTC (`~24–25 °C` ambient) |
-| **Pin 26** | `PIO0_23` | `ADC3` (`RT3` NTC) | Pack-bottom cell glass-bead NTC via `R18` |
-| **LEDs** | `PIO0_22`, `21`, `20`, `7` | Fuel-gauge LEDs 1–4 | Active LOW |
-| **Sense Inputs** | `PIO0_25`, `PIO0_8`, `PIO0_1` | Load / Charger / Interlock | Terminal & state-machine sense inputs |
+| **Pin 2** | `PIO0_12` | `ISP` (active LOW) | Hold LOW during reset/power-up to enter the UART ISP bootloader |
+| **Pin 3** | `PIO0_5` | `RESETN` (active LOW) | Exposed on `SWD2` pin 3 |
+| **Pin 4** | `PIO0_4` | `U0_TXD` | `SWD2` TX; 115200 baud telemetry and ISP |
+| **Pin 6** | `PIO0_3` | `SWCLK` | `SWD2`; kept enabled |
+| **Pin 7** | `PIO0_2` | `SWDIO` | `SWD2`; kept enabled |
+| Pin 8 | `PIO0_11` | `I2C0_SDA` | To `BQ76930` |
+| Pin 9 | `PIO0_10` | `I2C0_SCL` | To `BQ76930` |
+| **Pin 15** | `PIO0_15` | `Q12` DSG-kill gate | HIGH clamps `BQ76930` `DSG` to `0 V`; LOW releases |
+| Pin 19 / 20 / 33 | `VDD` / `VREFN` / `VSS` | Power and ground | 3.3 V rail, analog/thermal ground |
+| **Pin 24** | `PIO0_0` | `U0_RXD` | `SWD2` RX; also a Power-Down wake source |
+| **Pin 25** | `PIO0_14` | `ADC2` (`RT1`) | MOSFET/connector-side NTC |
+| **Pin 26** | `PIO0_23` | `ADC3` (`RT3`) | Pack-bottom cell NTC via `R18` |
+| — | `PIO0_13` | Fuel-gauge button | Active LOW |
+| — | `PIO0_9` | Charger comms TX | Single-wire pulse output to the charger |
+| — | `PIO0_8` | Charger presence | Active LOW |
+| — | `PIO0_25`, `PIO0_1` | Tool / interlock sense | Active LOW |
+| — | `PIO0_19` | `BQ76930` `ALERT` | Active HIGH |
+| — | `PIO0_16` | `BQ76930` `TS1` wake pulse | HIGH 60 ms at boot |
+| — | `PIO0_24` | Power/enable output | Driven HIGH at boot and held HIGH in sleep |
+| LEDs | `PIO0_22`, `PIO0_21`, `PIO0_20`, `PIO0_7` | Fuel-gauge LED1–LED4 | Active LOW; LED1 = bottom bar, LED4 = top bar |
+
+On `OP40605` V1.4 the `BQ76930` `TS1`/`TS2` inputs are tied to fixed `10 kΩ` resistors, so real temperatures come from the LPC824 ADC: `RT3` (cells, `ADC3`) and `RT1` (MOSFETs, `ADC2`). v0.5 bench checks confirmed these two are not swapped.
 
 ---
 
-## Key Hardware Findings
+## Firmware Features (v0.5)
 
-### 1. Real Thermistors Are on the `LPC824` ADC, Not the `BQ76930`
+### Charger interface
+- Single-wire pulse protocol on `PIO0_9`, timed by hardware `MRT` channel 0 at `100 µs` ticks; charger presence sensed on `PIO0_8` (active LOW).
+- **Charge complete at `4.138 V`/cell** during an active charge: the pack reports state `0x78` and requests `0 A`.
+- **Re-charge hysteresis at `4.050 V`/cell**: when a charge is not already in progress, charging is refused while the highest cell is at or above `4.050 V`.
+- Cool-band reduced current request (`1 A`) below `10 °C`; charge temperature status reported to the charger.
 
-On `OP40605` V1.4, the `BQ76930` `TS1` and `TS2` thermistor inputs are populated with **fixed `10.0 kΩ` resistors** (marked `01C`), so they report a constant `~25–26 °C` regardless of actual pack temperature.
+### Passive cell balancing
+- Starts bleeding a cell `15 mV` above the lowest cell and stops at `10 mV` above it.
+- Runs while charging and at idle whenever the lowest cell is at least `3.40 V`.
+- Paused under discharge load (`< -500 mA`), above `50 °C` cell temperature, or above `60 °C` MOSFET temperature.
+- Bleeds up to 6 non-adjacent cells at once; adjacent eligible cells alternate every `10 s`.
 
-Actual temperature sensing is wired to the `LPC824` ADC:
-- **`RT3` (cell temperature):** glass-bead NTC mounted in a heat-transfer pad at the bottom center of the 10S cell stack, wired through `R18` to **`LPC824` Pin 26 (`PIO0_23` / `ADC3`)**.
-- **`RT1` (MOSFET / connector temperature):** on-board NTC near the discharge MOSFETs and pack terminals, wired to **`LPC824` Pin 25 (`PIO0_14` / `ADC2`)**.
+### Protection thresholds
 
-Any open firmware targeting `OP40605` V1.4 must read `ADC3` and `ADC2` for charge/discharge thermal protection rather than relying on `BQ76930` `TS1`/`TS2` registers.
+| Protection | Trip | Recover | Type |
+| --- | --- | --- | --- |
+| Cell over-voltage | `4.220 V` | `4.150 V` | Recoverable (BQ hardware OV `4.250 V`) |
+| Cell under-voltage | `2.750 V` | `3.000 V` | Recoverable (BQ hardware UV `2.500 V`) |
+| MOSFET over-temperature (`RT1`, discharge) | `95.0 °C` | `80.0 °C` | Recoverable, never latched |
+| Cell over-temperature (`RT3`, discharge) | `60.0 °C` | `50.0 °C` | Recoverable |
+| Cell over-temperature (charge) | `45.0 °C` | `40.0 °C` | Recoverable (charge inhibited) |
+| Cell under-temperature (charge) | `0.0 °C` | `3.0 °C` | Recoverable (charge inhibited) |
+| Cell under-temperature (discharge) | `-15.0 °C` | `-10.0 °C` | Recoverable |
+| Severe imbalance | `≥ 500 mV` spread | — | **Latched** |
+| BQ hardware SCD / OCD / XREADY | BQ76930 limits | — | **Latched** |
+| Software over-current | `> +10 A` charge / `< -55 A` discharge | — | Recoverable |
+
+Software-detected faults must persist `3 s` to trip and `1 s` healthy to recover. Over-temperature cuts the affected path only until the pack cools below the recovery point.
+
+### Discharge safety
+- `PIO0_15` drives the `Q12` clamp HIGH on boot, fault, and off states, and releases it only when discharge is intentionally enabled.
+- Discharge is enabled only when every cell is at least `3.200 V`.
+- By default (`CONFIG_REQUIRE_BUTTON_WAKE=0`) the pack auto-arms so 2-pin tools and inverters work without a button press. Build with `CONFIG_REQUIRE_BUTTON_WAKE=1` to require a button press.
+
+### 4-LED fault flash codes
+
+A fault code blinks its LED pattern against all-OFF. A **fast** blink (`200 ms` on/off) means a **latched** fault; a **slow** blink (`500 ms` on/off) means a **recoverable** fault. The code is shown for `10 s` after the fault starts or after a button press, then the LEDs turn off so the pack can sleep. If several faults are set, the highest-priority row is shown.
+
+| Priority | Fault | LEDs lit | Mask |
+| --- | --- | --- | --- |
+| 1 | AFE / I2C comm loss, AFE hardware (incl. BQ `SCD`/`OCD`/`XREADY`) | LED1+2+3+4 | `0x0F` |
+| 2 | NTC open/short (`RT3` or `RT1`) | LED2+LED3 | `0x06` |
+| 3 | Severe cell imbalance (`≥ 500 mV`) | LED1+LED4 | `0x09` |
+| 4 | Software over-current | LED1+LED2 | `0x03` |
+| 5 | Over-temperature | LED3 | `0x04` |
+| 6 | Under-temperature | LED2 | `0x02` |
+| 7 | Over-voltage | LED4 | `0x08` |
+| 8 | Under-voltage | LED1 | `0x01` |
+
+Charge-only faults (`OT_CHG`, `UT_CHG`, `OC_CHG`) inhibit charging but leave the BMS active, so they do not drive the fault display.
+
+Normal display: solid state-of-charge bars for `2 s` at boot or `4 s` after a button press; the top bar blinks (`500 ms`) while charging; otherwise off.
+
+### Clearing a latched fault
+Hold the fuel-gauge button (`PIO0_13`) continuously for **5 seconds**. The latch (and its saved copy in flash Sector 31) is cleared only if the pack is currently safe:
+- every cell between `3.00 V` and `4.18 V`,
+- cell spread `≤ 300 mV`,
+- both thermistors healthy and between `5 °C` and `45 °C`,
+- `BQ76930` communicating with no active fault still present.
+
+### Low-power Power-Down sleep
+- After `60 s` without activity the `LPC824` enters **Power-Down** (`PMU->PCON = 2`), the lowest-draw sleep mode that keeps SRAM, GPIO state and wake logic.
+- It stays awake while balancing is active, while charging or discharging (`|I| > 50 mA`), while the charger, a tool or the button is active, while LEDs are lit, or for `< 60 s` after boot, activity or a UART byte. Because balancing keeps it awake, the pack finishes balancing (spread `≤ 10 mV`) before sleeping.
+- Before sleep the `BQ76930` coulomb counter (`CC_EN`) is turned off and `CC_READY` cleared so `ALERT` does not fire every 250 ms. `CHG`/`DSG` stay in their commanded state and `PIO0_24` stays HIGH, so 2-pin tools still get power instantly, and the BQ hardware protections stay active.
+- Wake sources: `PIN_INT0..4` on the button (`PIO0_13`), charger (`PIO0_8`), tool sense (`PIO0_25`), `BQ76930` `ALERT` (`PIO0_19`) and UART RX (`PIO0_0`), plus the wake timer (`WKT`) every `30 s` to check for steady 2-pin loads.
+- The first UART byte sent to a sleeping pack only wakes it; the flashing script accounts for this.
+
+### Debug
+`SWCLK`, `SWDIO` and `RESET` stay enabled, and the CRP word at `0x02FC` is `0xFFFFFFFF` (unlocked). The firmware is kept below `0x7C00` so Sector 31 (`0x7C00–0x7FFF`) stays reserved for the persistent fault log.
 
 ---
 
-### 2. Independent `Q12` Discharge-Clamp Interlock (`PIO0_15`)
+## Repository Layout
 
-Even when `BQ76930` `SYS_STAT` (`0x00`) is `0x00` (zero faults) and `SYS_CTRL2` (`0x05`) has `DSG_ON` set (`0x43`), `BQ76930` Pin 1 (`DSG`) and `TP21` will read `0.00 V` if `Q12` is turned on.
-
-Verified discharge gate-drive chain:
-
-```text
-BQ76930 Pin 1 (DSG)
-   │  (0 Ω direct)
-   ├──► Q12 Drain (Source = GND, Gate = LPC824 Pin 15 / PIO0_15)
-   │      • PIO0_15 = HIGH (3.3 V) → Q12 ON  → DSG clamped hard to 0.00 V
-   │      • PIO0_15 = LOW  (0.0 V) → Q12 OFF → DSG drives gate stage
-   │
-   └──► Q13 / R51 (2.2 kΩ) / R52 (13.3 kΩ) / R49 (100 kΩ) / C34
-          │
-          ▼
-        Q10 Pull-up (fed from U4 HT7533 VIN ~11.85 V via D9 / C29)
-          │
-          ▼
-        TP21 (~9.8–10 V when ON; D12 Zener clamp to GND)
-          │
-          ▼
-        R60–R62 (33 Ω) ──► Q14–Q16 Discharge MOSFET Gates
+```
+Makefile                  Build rules
+src/                      Firmware sources (C11)
+linker/lpc824.ld          LPC824 linker script (keeps Sector 31 free)
+tools/patch_checksum.py   Post-build NXP vector checksum + CRP/size checks
+tests/test_bms.c          Host unit tests
+scripts/isp_flash.py      Safe UART ISP flasher (stdlib only)
+scripts/uart_monitor.py   UART telemetry monitor/decoder (stdlib only)
+LICENSE                   MIT
 ```
 
-**Fail-safe property:** Because `LPC824` GPIO pins default to inputs with weak internal pull-ups on hardware reset, holding the MCU in reset or experiencing an MCU crash naturally pulls `PIO0_15` HIGH, turning `Q12` ON and clamping discharge OFF independently of the `BQ76930`. Open firmware should explicitly drive `PIO0_15 = 1` in all fault/off/sleep states and drive `PIO0_15 = 0` only when discharge is intentionally enabled.
+## Building and Testing
+
+Requirements: `arm-none-eabi-gcc`, `gcc`, `make`, Python 3.
+
+```bash
+make clean && make test     # host unit tests (expect 22/22)
+make all                    # build build/ryobi_40v_open_bms.bin (+ checksum patch) and run tests
+make clean && make firmware CONFIG_REQUIRE_BUTTON_WAKE=1   # button-gated wake variant
+```
+
+The expected v0.5 release binary is `12,612` bytes with SHA-256 `d8dff478794029f958b39c3223dd3c5bfef0dea94697abd910f7911acc5c2d92`. Different compiler versions may produce a different hash.
 
 ---
 
-### 3. Bench Testing & Programming Notes
+## Safe Installation and Flashing
 
-- **Simulated 10S cell stack:** A `10 × 220 Ω` resistor ladder across the cell-sense taps powered from a `32 V` bench supply (`100–200 mA` current limit) produces `3.186–3.219 V` per cell (`32.00 V` total) with zero `BQ76930` UV/OV faults, allowing safe gate-drive and I2C bring-up off the live lithium pack.
-- **UART ISP flashing:** Pull `LPC824` Pin 2 (`PIO0_12` / `ISP`) LOW during reset and communicate over `SWD2` `TX`/`RX`/`GND` at `115200` baud with a `3.3 V` TTL USB-UART adapter (leaving the adapter's `3.3 V` rail disconnected when powering the board from an external `3.25 V` supply or the pack).
-- **Keeping SWD enabled:** Leaving `SWCLK` (`PIO0_3`) and `SWDIO` (`PIO0_2`) enabled in `SWM PINENABLE0` with CRP unlocked (`0xFFFFFFFF`) incurs zero CPU overhead and effectively zero standby battery drain while `SWD2` is open-circuit.
+Wiring (3.3 V TTL USB-UART, e.g. CP2102):
+
+| Adapter | Board (`SWD2`) |
+| --- | --- |
+| `TXD` | RX (`U1` Pin 24, `PIO0_0`) |
+| `RXD` | TX (`U1` Pin 4, `PIO0_4`) |
+| `GND` | GND |
+| `3.3 V` / `5 V` | **Do not connect** |
+
+The board is powered by the pack (or a current-limited bench supply).
+
+### First-time installation (hardware ISP entry)
+A board still running its original firmware does not understand the `!ISP` command, so the first flash uses the ROM bootloader pins:
+1. Build the firmware (`make all`).
+2. Connect a jumper from **`U1` Pin 2 (`ISP`)** to GND.
+3. Briefly short **`U1` Pin 3 (`RESETN`)** to GND and release it, then remove the Pin 2 jumper. The MCU is now in the ROM ISP bootloader.
+4. Flash:
+   ```bash
+   python3 scripts/isp_flash.py --port /dev/cu.usbserial-0001 --enter-isp hardware
+   ```
+   (Linux ports are usually `/dev/ttyUSB0`.)
+
+### Later updates (hands-free)
+Once the open firmware is running, it accepts `!ISP` over UART and re-enters the ROM bootloader itself, even from Power-Down sleep:
+```bash
+python3 scripts/isp_flash.py --port /dev/cu.usbserial-0001
+```
+
+### What `scripts/isp_flash.py` checks and does
+- Refuses images larger than `31,744` bytes, so Sector 31 (fault log) is never written.
+- Refuses an image whose CRP word at `0x02FC` is not `0xFFFFFFFF`.
+- Refuses an image whose NXP vector checksum is invalid.
+- Checks the optional `--expected-sha256`.
+- Checks the target Part ID is an LPC824 (`33345`) before unlocking or erasing.
+- Clears the CP2102 FIFO on open, wakes a sleeping MCU, sends paced `!ISP` when needed, flashes only the sectors the image uses, reads every sector back (must be `diff=0`), and boots the new firmware with a small SRAM reset stub.
+
+| Option | Meaning |
+| --- | --- |
+| `--port PORT` | Serial port (required) |
+| `--bin FILE` | Image (default `build/ryobi_40v_open_bms.bin`) |
+| `--baud N` | Default `115200` |
+| `--enter-isp auto|uart|hardware` | `auto` (default) detects a running or sleeping app; `uart` always sends `!ISP`; `hardware` never sends it (board already in ROM ISP) |
+| `--verify-only` | Read and compare flash without erasing or writing |
+| `--no-boot` | Do not auto-boot; briefly short `U1` Pin 3 (`RESETN`) to GND afterwards |
+| `--expected-sha256 HEX` | Abort unless the image hash matches |
+
+### Telemetry monitor
+```bash
+python3 scripts/uart_monitor.py --port /dev/cu.usbserial-0001 --wake --log run.csv
+```
+`--raw` prints the raw lines; `--wake` sends a newline first to wake a sleeping pack. Stop any monitor before flashing, because only one program can own the serial port.
 
 ---
 
-## Planned Clean-Room Open Firmware Goals
+## Telemetry Format
 
-- **Thermal safety:** Enforce charge and discharge cutoffs using real `RT3` (`ADC3`) and `RT1` (`ADC2`) readings.
-- **Dual-layer discharge safety:** Control `BQ76930` `DSG_ON` / `CHG_ON` over I2C and drive `PIO0_15` (`Q12` clamp) HIGH on every fault, off, and sleep transition.
-- **Aggressive passive cell balancing:** Drive `BQ76930` `CELLBAL1`/`CELLBAL2` with non-adjacent odd/even time-slicing earlier during charging (e.g., `>3.85 V` when cell spread exceeds `15–20 mV`) and during a bounded post-charge rest window (above a safe floor such as `3.95 V`, gated on normal `RT3`/`RT1` temperatures) while never bleeding during discharge load.
-- **2-pin tool compatibility:** Retain stock high-impedance `P+`/`P-` auto-wake behavior for power-only (2-pin) Ryobi 40V tools, with an optional button-wake build variant.
-- **Safe button-hold fault reset:** Support a deliberate long press (e.g., 5–10 s hold) on the fuel-gauge button to clear latched faults only after live verification passes on all 10 cell voltages, cell balance, both thermistors (`RT3`/`RT1`), and `BQ76930` `SYS_STAT`.
-- **Current-sense calibration:** Verify and calibrate `BQ76930` coulomb-counter / shunt scaling under real inverter load.
-- **Developer-friendly debug:** Keep SWD enabled and CRP unlocked.
+At boot the firmware prints:
+```
+# RYOBI-40V-OPEN-BMS v0.5 (OP40605 V1.4 clean-room)
+# ms,ST,FLT,LATCH,CHG,DSG,Q12,I_mA,Vpack_mV,C1,C2,C3,C4,C5,C6,C7,C8,C9,C10,RT3_dC,RT1_dC,BAL,S0,C2,A3,A2,SENSE,PKT
+```
+
+| Field | Meaning |
+| --- | --- |
+| `ms` | Uptime in ms |
+| `ST` | State: 0 INIT, 1 IDLE, 2 ACTIVE, 3 FAULT_RECOVERABLE, 4 FAULT_LATCHED |
+| `FLT` / `LATCH` | Active / latched fault bitmasks (hex) |
+| `CHG`, `DSG` | Charge / discharge FET commanded on (1) |
+| `Q12` | 1 = `Q12` clamp active (discharge blocked) |
+| `I_mA` | Current, positive = charge, negative = discharge |
+| `Vpack_mV`, `C1..C10` | Pack and cell voltages in mV |
+| `RT3_dC`, `RT1_dC` | Cell / MOSFET temperature in 0.1 °C |
+| `BAL` | Balancing mask, bit 0 = cell 1 (hex) |
+| `S0`, `C2` | `BQ76930` `SYS_STAT` and `SYS_CTRL2` |
+| `A3`, `A2` | Raw ADC counts for `RT3` / `RT1` |
+| `SENSE` | bit0 `PIO0_1`, bit1 `PIO0_8`, bit2 `PIO0_25`, bit3 `PIO0_19` |
+| `PKT` | Last charger packet bytes 0–3 (`00000000` when silent) |
+
+Fault bits: 0 OV, 1 UV, 2 OT_DSG, 3 OT_CHG, 4 UT_CHG, 5 UT_DSG, 6 IMBALANCE, 7 NTC_CELL, 8 NTC_FET, 9 AFE_COMM, 10 AFE_HW, 11 OC_CHG, 12 OC_DSG.
+
+Sleep log lines:
+- `# SLEEP`: the MCU is entering Power-Down.
+- `# WAKE [BTN] [CHG] [TOOL] [ALERT] [UART] [WKT]`: woke up, followed by the wake source(s): button, charger, tool sense, BQ `ALERT`, UART RX, or the 30 s wake timer.
 
 ---
 
-## Safety Disclaimer
+## License
 
-Lithium-ion 10S (`40 V` nominal / `42 V` max) battery packs can deliver lethal short-circuit currents and cause fire if mishandled. All hardware documentation here is provided strictly for educational and research purposes; verify every measurement on your own board revision before reconnecting live cells.
+MIT License, Copyright (c) 2026 Jeffery Hogan. See [LICENSE](LICENSE).
+
+This is an independent project and is not affiliated with or endorsed by Ryobi or TTI.

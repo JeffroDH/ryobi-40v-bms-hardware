@@ -205,7 +205,7 @@ python3 scripts/isp_flash.py --port /dev/cu.usbserial-0001
 | `--bin FILE` | Image (default `build/ryobi_40v_open_bms.bin`) |
 | `--baud N` | Default `115200` |
 | `--enter-isp auto|uart|hardware` | `auto` (default) detects a running or sleeping app; `uart` always sends `!ISP`; `hardware` never sends it (board already in ROM ISP) |
-| `--verify-only` | Read and compare flash without erasing or writing |
+| `--verify-only` | Read and compare flash without erasing or writing, then auto-boot the application so the MCU leaves ROM ISP (skip with `--no-boot`) |
 | `--no-boot` | Do not auto-boot; briefly short `U1` Pin 3 (`RESETN`) to GND afterwards |
 | `--expected-sha256 HEX` | Abort unless the image hash matches |
 

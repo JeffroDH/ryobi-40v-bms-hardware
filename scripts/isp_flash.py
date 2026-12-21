@@ -20,7 +20,8 @@ Features:
     followed by full read-back verification (must be diff = 0).
   - Hands-free auto-boot: a 16-byte Thumb SYSRESETREQ stub is written to SRAM
     0x10000300 and executed, resetting the MCU into the new firmware.
-  - --verify-only reads and compares flash without erasing or writing anything.
+  - --verify-only reads and compares flash without erasing or writing anything,
+    then auto-boots the application (unless --no-boot) so the MCU leaves ROM ISP.
 
 Examples:
   python3 scripts/isp_flash.py --port /dev/cu.usbserial-0001
@@ -296,6 +297,36 @@ def sync(ser):
         die(f"unexpected/missing part ID {j!r}; expected LPC824 (33345)", 4)
 
 
+def auto_boot(ser):
+    """Load the 16-byte SYSRESETREQ stub into SRAM as RAW bytes and run it."""
+    expect_ok("U_stub", ser.cmd("U 23130", max_sec=0.6))
+    expect_ok("W_stub", ser.cmd(f"W {STUB_ADDR} 16", max_sec=0.6))
+    ser.write(STUB)  # raw binary, no UU encoding
+    ser.read(max_sec=0.4, idle_sec=0.15)
+    if read_memory(ser, STUB_ADDR, 16) != STUB:
+        ser.close()
+        die("reset stub readback mismatch; briefly short U1 Pin 3 (RESET) to GND to boot", 11)
+    print("Reset stub loaded at 0x10000300 and verified")
+    ser.write(f"G {STUB_ADDR} T\r\n")
+    time.sleep(0.2)
+    resp = ser.read(max_sec=1.5, idle_sec=0.4)
+    ser.close()
+    if b"RYOBI-40V-OPEN-BMS" in resp or b"," in resp:
+        print("AUTO-BOOT OK: firmware is running (telemetry seen)")
+    else:
+        print("SYSRESETREQ issued. If no telemetry appears, briefly short U1 Pin 3 (RESET) to GND.")
+
+
+def finish(ser, args, code):
+    """Leave ROM ISP by auto-booting the application, unless --no-boot was given."""
+    if args.no_boot:
+        ser.close()
+        print("Skipping auto-boot (--no-boot). Briefly short U1 Pin 3 (RESET) to GND to boot the firmware.")
+        return code
+    auto_boot(ser)
+    return code
+
+
 def main():
     ap = argparse.ArgumentParser(description="Safe UART ISP flasher for the Ryobi 40V OP40605 open BMS (LPC824)")
     ap.add_argument("--port", required=True, help="serial device, e.g. /dev/cu.usbserial-0001 or /dev/ttyUSB0")
@@ -321,9 +352,9 @@ def main():
             diffs = sum(a != b for a, b in zip(rb, padded[k * SECTOR_SIZE:(k + 1) * SECTOR_SIZE]))
             print(f"Verify sector {k}: diff={diffs} bytes")
             ok &= diffs == 0
-        ser.close()
         print("VERIFY OK (read-only)" if ok else "VERIFY MISMATCH")
-        return 0 if ok else 10
+        # Do not leave the LPC824 sitting in ROM ISP: boot the application again.
+        return finish(ser, args, 0 if ok else 10)
 
     expect_ok("U", ser.cmd("U 23130", max_sec=0.6))
     t0 = time.monotonic()
@@ -349,28 +380,7 @@ def main():
         return 10
     print(f"VERIFY OK ({len(sectors)}/{len(sectors)} sectors flashed & verified in {time.monotonic() - t0:.2f}s)")
 
-    if args.no_boot:
-        ser.close()
-        print("Skipping auto-boot (--no-boot). Briefly short U1 Pin 3 (RESET) to GND to boot the new firmware.")
-        return 0
-
-    expect_ok("U_stub", ser.cmd("U 23130", max_sec=0.6))
-    expect_ok("W_stub", ser.cmd(f"W {STUB_ADDR} 16", max_sec=0.6))
-    ser.write(STUB)
-    ser.read(max_sec=0.4, idle_sec=0.15)
-    if read_memory(ser, STUB_ADDR, 16) != STUB:
-        ser.close()
-        die("reset stub readback mismatch; briefly short U1 Pin 3 (RESET) to GND to boot", 11)
-    print("Reset stub loaded at 0x10000300 and verified")
-    ser.write(f"G {STUB_ADDR} T\r\n")
-    time.sleep(0.2)
-    resp = ser.read(max_sec=1.5, idle_sec=0.4)
-    ser.close()
-    if b"RYOBI-40V-OPEN-BMS" in resp or b"," in resp:
-        print("AUTO-BOOT OK: firmware is running (telemetry seen)")
-    else:
-        print("SYSRESETREQ issued. If no telemetry appears, briefly short U1 Pin 3 (RESET) to GND.")
-    return 0
+    return finish(ser, args, 0)
 
 
 if __name__ == "__main__":

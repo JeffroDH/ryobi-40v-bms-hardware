@@ -58,11 +58,22 @@ def open_port(port, baud):
         attr[4] = attr[5] = baud_const(b)
         termios.tcsetattr(fd, termios.TCSANOW, attr)
 
-    # CP2102 FIFO-clear workaround (stale replay on macOS)
+    # CP2102 FIFO-clear workaround: on macOS (AppleUSBCP210x) tcflush alone does
+    # not purge stale bytes from the adapter's USB RX FIFO, which otherwise shows
+    # up as a burst of stale lines at startup. Drop to 9600 briefly, return to the
+    # working baud, flush, then drain whatever is still buffered for 0.3 s.
     set_baud(9600)
     time.sleep(0.05)
     set_baud(baud)
     termios.tcflush(fd, termios.TCIOFLUSH)
+    end = time.monotonic() + 0.3
+    while time.monotonic() < end:
+        try:
+            os.read(fd, 4096)
+        except BlockingIOError:
+            pass
+        time.sleep(0.005)
+    termios.tcflush(fd, termios.TCIFLUSH)
     return fd
 
 

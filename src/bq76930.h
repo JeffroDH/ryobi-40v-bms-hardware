@@ -106,4 +106,18 @@ bool bq76930_set_fets(const bq76930_dev_t *dev, bool chg_on, bool dsg_on);
 bool bq76930_set_cellbal(const bq76930_dev_t *dev, uint8_t cb1_mask, uint8_t cb2_mask);
 bool bq76930_sample(const bq76930_dev_t *dev, bq76930_sample_t *out);
 
+
+/* v0.8 CC_EN self-heal helpers (pure).
+ * The coulomb counter must stay enabled while the MCU is awake; SYS_CTRL2 is
+ * rewritten with CC_EN set while preserving the CHG_ON / DSG_ON bits. */
+static inline bool bq76930_cc_en_missing(uint8_t sys_ctrl2)
+{
+    return (sys_ctrl2 & BQ_CTRL2_CC_EN) == 0U;
+}
+
+static inline uint8_t bq76930_ctrl2_with_cc_en(uint8_t sys_ctrl2)
+{
+    return (uint8_t)(sys_ctrl2 | BQ_CTRL2_CC_EN);
+}
+
 #endif /* BQ76930_H */

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-UART telemetry monitor for the Ryobi 40V OP40605 V1.4 open BMS (v0.5).
+UART telemetry monitor for the Ryobi 40V OP40605 V1.4 open BMS (v0.8).
 
 Python 3 standard library only (no pyserial). Works on macOS and Linux.
 
@@ -8,7 +8,7 @@ Reads 115200 8N1 CSV telemetry from the BMS over a 3.3 V TTL USB-UART adapter
 and prints a human-readable summary of each frame, plus boot banners and
 # SLEEP / # WAKE events. Optionally logs raw lines to a file.
 
-CSV frame (v0.5):
+CSV frame (unchanged since v0.5):
   ms,ST,FLT,LATCH,CHG,DSG,Q12,I_mA,Vpack_mV,C1..C10,RT3_dC,RT1_dC,BAL,S0,C2,A3,A2,SENSE,PKT
 
 Examples:

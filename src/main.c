@@ -18,6 +18,23 @@
 #define TELEMETRY_PERIOD_MS     500UL
 #define WWDT_TIMEOUT_MS         4000UL
 
+/* v0.8: re-enable the BQ76930 continuous coulomb counter (CC_EN), preserving the
+ * CHG_ON / DSG_ON bits. If the read or write fails, recover the I2C bus and retry once. */
+static bool restore_cc_en(const bq76930_dev_t *afe)
+{
+    for (uint8_t attempt = 0U; attempt < 2U; attempt++) {
+        uint8_t ctrl2 = 0U;
+        if (bq76930_read_reg(afe, BQ_REG_SYS_CTRL2, &ctrl2) &&
+            bq76930_write_reg(afe, BQ_REG_SYS_CTRL2, bq76930_ctrl2_with_cc_en(ctrl2))) {
+            return true;
+        }
+        if (attempt == 0U) {
+            hal_i2c0_recover();
+        }
+    }
+    return false;
+}
+
 int main(void)
 {
     hal_init();
@@ -159,6 +176,17 @@ int main(void)
             cc_fresh_since_wake = true;
         }
 
+        /* v0.8 CC_EN self-heal: if a wake-time restore failed, CC_EN stays 0,
+         * CC_READY never fires and cc_fresh_since_wake would block Power-Down
+         * forever. Whenever the sampled SYS_CTRL2 shows CC_EN clear while awake,
+         * set it again, keeping the current CHG_ON / DSG_ON bits. */
+        if (comm_ok && bq76930_cc_en_missing(sample.sys_ctrl2)) {
+            if (bq76930_write_reg(&afe, BQ_REG_SYS_CTRL2,
+                                  bq76930_ctrl2_with_cc_en(sample.sys_ctrl2))) {
+                sample.sys_ctrl2 = bq76930_ctrl2_with_cc_en(sample.sys_ctrl2);
+            }
+        }
+
         bms_outputs_t out;
         bms_core_step(&bms, &in, &out);
 
@@ -239,6 +267,11 @@ int main(void)
             bool tool_active  = hal_gpio_read(PIN_SENSE_LOAD) || hal_gpio_read(PIN_SENSE_INTERLOCK);
             bool btn_low      = hal_button_is_pressed();
             int32_t imag      = (in.current_ma < 0) ? -in.current_ma : in.current_ma;
+            /* v0.8 travel sleep: a connected tool/inverter may assert the tool-sense
+             * pins; DSG is OFF anyway, so tool sense does not count as activity. */
+            if (out.travel_sleep) {
+                tool_active = false;
+            }
             if ((imag > BMS_SLEEP_CURRENT_MA) || chg_pin_low || chg_present || tool_active ||
                 btn_low || (out.cellbal1 != 0U) || (out.cellbal2 != 0U) ||
                 (out.led_mask != 0U)) {
@@ -258,7 +291,8 @@ int main(void)
                 .cellbal1         = out.cellbal1,
                 .cellbal2         = out.cellbal2,
                 .state            = out.state,
-                .afe_ready        = comm_ok && cc_fresh_since_wake
+                .afe_ready        = comm_ok && cc_fresh_since_wake,
+                .travel_sleep     = out.travel_sleep
             };
 
             if (bms_can_enter_sleep(&si)) {
@@ -306,10 +340,10 @@ int main(void)
                     hal_uart0_puts("# SLEEP\r\n");
                     uint32_t wf = hal_deep_sleep();
 
-                    /* Re-enable continuous CC, preserving the FET bits */
-                    if (bq76930_read_reg(&afe, BQ_REG_SYS_CTRL2, &ctrl2)) {
-                        (void)bq76930_write_reg(&afe, BQ_REG_SYS_CTRL2, (uint8_t)(ctrl2 | BQ_CTRL2_CC_EN));
-                    }
+                    /* Re-enable continuous CC, preserving the FET bits.
+                     * v0.8: retry once after an I2C bus recovery; if it still fails,
+                     * the main-loop self-heal below restores CC_EN. */
+                    (void)restore_cc_en(&afe);
 
                     now = hal_millis();
                     wake_ms = now;

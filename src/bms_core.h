@@ -74,6 +74,17 @@
  * pack can Power-Down) until a charger or real charge/discharge current is seen. */
 #define BMS_IDLE_BAL_MAX_MS         (4UL * 60UL * 60UL * 1000UL) /* 14400000 ms = 4 h */
 
+/* Triple-press travel/storage sleep (v0.8): 3 short presses of the fuel-gauge
+ * button (PIO0_13), each consecutive press edge within BMS_TRAVEL_PRESS_WINDOW_MS
+ * of the previous press edge, while the pack is healthy, turns DSG and CHG OFF and
+ * clamps Q12 (0 V at the blades). A single later press (after the 3rd press was
+ * released) or plugging in the charger exits. */
+#define BMS_TRAVEL_PRESS_WINDOW_MS  800UL  /* max press-edge to press-edge interval */
+#define BMS_TRAVEL_PRESS_COUNT      3U     /* presses needed to enter travel sleep */
+#define BMS_TRAVEL_MAX_PRESS_MS     800UL  /* a press held this long is not a "short" press */
+#define BMS_TRAVEL_LED_STEP_MS      150UL  /* confirmation: all-on/off/all-on/off, 150 ms each */
+#define BMS_TRAVEL_LED_CONFIRM_MS   (4UL * BMS_TRAVEL_LED_STEP_MS) /* 600 ms */
+
 /* Deep-Sleep policy */
 #define BMS_SLEEP_IDLE_MS           60000UL /* stay awake this long after boot / activity / UART RX */
 #define BMS_SLEEP_CURRENT_MA        50      /* |I| above this = active charge/discharge */
@@ -153,6 +164,7 @@ typedef struct {
     bool     persist_latch_req; /* One-shot: save latched_faults to Sector 31 */
     bool     persist_clear_req; /* One-shot: clear Sector 31 after verified reset */
     bool     clear_afe_stat_req;/* One-shot: clear BQ76930 SYS_STAT after verified reset */
+    bool     travel_sleep;      /* v0.8: triple-press travel/storage sleep active */
 } bms_outputs_t;
 
 typedef struct {
@@ -201,6 +213,14 @@ typedef struct {
     bool     idle_bal_running;  /* idle balancing window timer running */
     bool     idle_bal_expired;  /* idle balancing cap reached; idle balancing held off */
     uint32_t idle_bal_start_ms; /* start of the current idle balancing window */
+    /* v0.8 triple-press travel/storage sleep */
+    bool     travel_sleep;
+    bool     travel_exit_armed;   /* 3rd entry press has been released; a new press may exit */
+    uint8_t  travel_press_count;  /* short presses counted in the current sequence */
+    uint32_t travel_last_press_ms;/* debounced press edge time of the last counted press */
+    uint32_t travel_press_down_ms;/* debounced press edge time of the current press */
+    bool     travel_press_long;   /* current/last press was held >= BMS_TRAVEL_MAX_PRESS_MS */
+    uint32_t travel_led_start_ms; /* start of the entry LED confirmation */
 } bms_core_t;
 
 void bms_core_init(bms_core_t *bms, bool require_button_wake, uint32_t boot_latched_faults);
@@ -229,6 +249,7 @@ typedef struct {
     uint8_t     cellbal2;
     bms_state_t state;
     bool        afe_ready;
+    bool        travel_sleep;       /* v0.8: travel sleep active -> skip the idle delay */
 } bms_sleep_inputs_t;
 
 #define BMS_SLEEP_WAKE_SETTLE_MS    350UL /* stay awake after a wake for a fresh CC (250 ms) sample */

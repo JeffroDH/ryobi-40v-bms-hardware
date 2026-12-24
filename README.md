@@ -1,12 +1,17 @@
 # Ryobi 40V Open BMS Firmware (`OP40605` V1.4)
 
-Clean-room, source-available bare-metal C11 firmware (**v0.7**) for the **Ryobi 40V `OP40605`** battery management system (PCB rev **V1.4**, TTI P/N `281337002-01`), built for the **NXP `LPC824M201JHI33`** microcontroller and **TI `BQ7693003`** 10S analog front-end (AFE).
+Clean-room, source-available bare-metal C11 firmware (**v0.8**) for the **Ryobi 40V `OP40605`** battery management system (PCB rev **V1.4**, TTI P/N `281337002-01`), built for the **NXP `LPC824M201JHI33`** microcontroller and **TI `BQ7693003`** 10S analog front-end (AFE).
 
 The firmware was written from scratch using the NXP `LPC82x` User Manual (UM10800), the TI `BQ76930` datasheet, and hardware measurements taken on the bench. The repository contains no proprietary firmware or binaries.
 
-**v0.7 status (current release):** built (`12,892 bytes`, 13 sectors `0..12`, SHA-256 `23c8bd390ca234c5890e9bb1e5d2fdae09683173a9990fcc7288e1137ede85e0`, `CRP = 0xFFFFFFFF`, `25/25` unit tests passing, `0` warnings). A full erase/flash/verify/auto-boot was verified live on a real `OP40605` V1.4 10S pack with `scripts/isp_flash.py` (`13/13` sectors, `0` byte differences). v0.7 fixes **Power-Down sleep**: the tool/load sense inputs `PIO0_25` and `PIO0_1` are now treated as **active-HIGH**, and the `BQ76930` coulomb counter's in-flight conversion is drained before sleep (see [Low-power Power-Down sleep](#low-power-power-down-sleep)). v0.6 added a **4-hour idle balancing cap** (see [Passive cell balancing](#passive-cell-balancing)). v0.5 was also verified on a full charge cycle on a Ryobi charger (`+1.26 A`), which terminated cleanly at `4.138 V`/cell with no faults.
+**v0.8 status (current release):** built (`13,484 bytes`, 14 sectors `0..13`, SHA-256 `9fed10adf38dcf0fb64f05e475d26b4793bd74f284262f219201a4948e09269f`, `CRP = 0xFFFFFFFF`, `31/31` unit tests passing, `0` warnings). A full erase/flash/verify/auto-boot was verified live on a real `OP40605` V1.4 10S pack with `scripts/isp_flash.py` (`14/14` sectors, `0` byte differences). v0.8 adds two changes:
 
-**Real-tool testing (v0.7):** verified. The `OP40605` V1.4 pack running v0.7 was tested on all of Jeffery Hogan's Ryobi 40V tools, including the high-draw lawnmower, trimmer and blower, and worked on every one. This records a functional pass only: no current, inrush or temperature measurements were logged during the tool test, so current-sense calibration under load and MOSFET thermal behavior under high-draw loads are not claimed as measured.
+- **`CC_EN` self-heal:** the `BQ76930` continuous coulomb counter is reliably re-enabled after every Power-Down wake, and the main loop re-enables it if `SYS_CTRL2` is ever read back with `CC_EN = 0` (see [Low-power Power-Down sleep](#low-power-power-down-sleep)).
+- **Triple-press travel/storage sleep:** three short presses of the fuel-gauge button turn `CHG` and `DSG` off (`0 V` at the blades) and put the pack to sleep, so a connected tool or inverter cannot draw standby current (see [Triple-press travel/storage sleep](#triple-press-travelstorage-sleep-v08)).
+
+**v0.8 live verification (2026-12-24):** after flashing, live telemetry showed `SYS_CTRL2 = 0x43` (`CC_EN = 1`, `CHG = 1`, `DSG = 1`), current updating, and idle balancing active. A triple-press entered travel sleep: the 4-LED confirmation, `CHG = 0`, `DSG = 0`, `Q12 = 1`, `BAL = 000`, then `# SLEEP`. On the `30 s` `# WAKE WKT` check, `SYS_CTRL2` came back as `0x40` (`CC_EN = 1`, `CHG = 0`, `DSG = 0`) and the pack went straight back to `# SLEEP`; a single button press then woke `DSG`/`CHG` normally. With the pack on a Ryobi 40V inverter charging an iPhone, telemetry read `0.36 A` at `39.8 V` (`~14.3 W`); with the inverter switched off, the reading fell to `±8 mA`, the `±1 LSB` noise floor of the coulomb counter (`1 LSB = 8.44 mA` on the `1 mΩ` shunt).
+
+**Real-tool testing (v0.7):** verified. The `OP40605` V1.4 pack running v0.7 (the base for v0.8) was tested on all of Jeffery Hogan's Ryobi 40V tools, including the high-draw lawnmower, trimmer and blower, and worked on every one. This records a functional pass only: no current, inrush or temperature measurements were logged during the tool test, so current-sense calibration under load and MOSFET thermal behavior under high-draw loads are not claimed as measured.
 
 ---
 
@@ -43,14 +48,14 @@ Physical layout: HVQFN33 has 8 pins per side, numbered counterclockwise from the
 | 2 | `PIO0_12` | Input (`ISP`, active LOW) | Hold LOW during reset/power-up to enter the UART ISP bootloader |
 | 3 | `RESET` / `PIO0_5` | Input (`RESETN`, active LOW) | Exposed on `SWD2` pin 3; kept enabled |
 | 4 | `PIO0_4` / `ADC_11` / `TRSTN` | Output | `U0_TXD` (`SWD2` TX); 115200 baud telemetry and ISP |
-| 5 | `PIO0_28` / `WKTCLKIN` | — | Unused by firmware (the WKT uses the internal 10 kHz low-power oscillator) |
+| 5 | `PIO0_28` / `WKTCLKIN` | — | Unused by firmware (the WKT uses the internal 10 kHz low-power oscillator). Trace runs left off `U1` into the gap between `C13` and `R35` (`01C` = `10 kΩ`) |
 | 6 | `SWCLK` / `PIO0_3` / `TCK` | Input | `SWCLK` (`SWD2`); kept enabled |
 | 7 | `SWDIO` / `PIO0_2` / `TMS` | In/Out | `SWDIO` (`SWD2`); kept enabled |
 | 8 | `PIO0_11` / `I2C0_SDA` | Open-drain In/Out | `I2C0_SDA` to `BQ76930` |
 | 9 | `PIO0_10` / `I2C0_SCL` | Open-drain In/Out | `I2C0_SCL` to `BQ76930` |
 | 10 | `PIO0_16` | Output | `BQ76930` `TS1` wake pulse: HIGH 60 ms at boot, then LOW |
-| 11 | `PIO0_27` | — | Unused by firmware |
-| 12 | `PIO0_26` | — | Unused by firmware |
+| 11 | `PIO0_27` | — | Unused by firmware. Routes down past `TP24`/`R70`/`C40` with Pin 12 into a 3-trace back-side bus (see Pin 12) |
+| 12 | `PIO0_26` | — | Unused by firmware. `TP28` on this pin connects to unpopulated `C6`. With Pin 11, routes down past `TP24`/`R70`/`C40` into a 3-trace back-side bus that ends along the auxiliary discrete transistor strip beside `RS1` (`R16`/`C2`/`Q3`/`TP2`, `Q26`/`Q27`, `R76`/`R77`/`Q25`, unpopulated `C5` and `D15`) |
 | 13 | `PIO0_25` | Input | Load/tool sense, **active HIGH** (idles LOW on `OP40605` V1.4); wake source (`PININT2`, rising edge) |
 | 14 | `PIO0_24` | Output | Power/enable output, driven HIGH at boot and held HIGH in sleep |
 | 15 | `PIO0_15` | Output | `Q12` DSG-kill clamp gate: HIGH clamps `BQ76930` `DSG` to `0 V`; LOW releases |
@@ -69,15 +74,15 @@ Physical layout: HVQFN33 has 8 pins per side, numbered counterclockwise from the
 | 28 | `PIO0_21` / `ADC_5` | Output | `LED2`, active LOW |
 | 29 | `PIO0_20` / `ADC_6` | Output | `LED3`, active LOW |
 | 30 | `PIO0_19` / `ADC_7` | Input | `BQ76930` `ALERT`, active HIGH; wake source |
-| 31 | `PIO0_18` / `ADC_8` | — | Unused by firmware |
-| 32 | `PIO0_17` / `ADC_9` | — | Unused by firmware |
+| 31 | `PIO0_18` / `ADC_8` | — | Unused by firmware. Standalone top-side pogo test point `TP27` over solid ground plane; reads `3.3 V` because of the `LPC824` reset-default `IOCON.MODE = 0b10` (~`50 kΩ` internal pull-up) |
+| 32 | `PIO0_17` / `ADC_9` | — | Unused by firmware. Standalone top-side pogo test point `TP4` over solid ground plane; reads `3.3 V` because of the `LPC824` reset-default `IOCON.MODE = 0b10` (~`50 kΩ` internal pull-up) |
 | 33 | `VSS` (exposed thermal pad) | Ground | Center pad, `GND` |
 
 On `OP40605` V1.4 the `BQ76930` `TS1`/`TS2` inputs are tied to fixed `10 kΩ` resistors, so real temperatures come from the LPC824 ADC: `RT3` (cells, `ADC3`) and `RT1` (MOSFETs, `ADC2`). v0.5 bench checks confirmed these two are not swapped.
 
 ---
 
-## Firmware Features (v0.7)
+## Firmware Features (v0.8)
 
 ### Charger interface
 - Single-wire pulse protocol on `PIO0_9`, timed by hardware `MRT` channel 0 at `100 µs` ticks; charger presence sensed on `PIO0_8` (active LOW).
@@ -148,9 +153,18 @@ Hold the fuel-gauge button (`PIO0_13`) continuously for **5 seconds**. The latch
 - After `60 s` without activity the `LPC824` enters **Power-Down** (`PMU->PCON = 2`), the lowest-draw sleep mode that keeps SRAM, GPIO state and wake logic.
 - It stays awake while balancing is active, while charging or discharging (`|I| > 50 mA`), while the charger, a tool or the button is active, while LEDs are lit, or for `< 60 s` after boot, activity or a UART byte. The charger sense `PIO0_8` is active LOW. **v0.7:** the tool/load sense inputs `PIO0_25` (`U1` Pin 13) and `PIO0_1` (`U1` Pin 16) are **active HIGH**; on `OP40605` V1.4 both idle LOW (telemetry `SENSE=2` at rest, bit1 = `PIO0_8` HIGH). Earlier versions treated them as active LOW, so the firmware always saw a tool as present and never reached Power-Down. Because balancing keeps it awake, the pack finishes balancing (spread `≤ 10 mV`) before sleeping.
 - Before sleep the `BQ76930` coulomb counter (`CC_EN`) is turned off and `CC_READY` cleared so `ALERT` does not fire every 250 ms. **v0.7 `CC_EN` drain:** a 250 ms coulomb-counter conversion already in flight when `CC_EN` is cleared still completes and sets `CC_READY`, which raises `ALERT` and woke the MCU about `0.15–0.20 s` after every `# SLEEP`. After clearing `CC_EN`, v0.7 now polls `SYS_STAT` for up to `270 ms` for that final conversion, then clears `CC_READY` and checks that `ALERT` (`PIO0_19`) is LOW before entering Power-Down (`PMU->PCON = 2`). If the I2C read fails, a BQ fault flag (`SCD`/`OCD`/`OV`/`UV`/`DEVICE_XREADY`) is set, or `ALERT` stays HIGH, sleep is aborted, continuous `CC_EN` is re-enabled and the pack stays awake. `CHG`/`DSG` stay in their commanded state and `PIO0_24` stays HIGH, so 2-pin tools still get power instantly, and the BQ hardware protections stay active.
+- **v0.8 `CC_EN` self-heal:** on v0.7, the `CC_EN` restore right after a Power-Down wake was a single best-effort I2C read/write. If that transaction failed even once, `CC_EN` stayed `0`, `CC_READY` never fired, and nothing re-enabled it, so current telemetry froze (for example at `-8 mA` while a load was switched on and off) and, because sleep waits for a fresh coulomb-counter sample, the MCU could no longer enter Power-Down. In v0.8 the post-wake restore (`restore_cc_en()`) retries once after an I2C bus recovery, and every main-loop pass checks the sampled `SYS_CTRL2`: if `CC_EN` is clear while the MCU is awake, it rewrites `SYS_CTRL2` with `CC_EN` set, keeping the current `CHG_ON`/`DSG_ON` bits.
 - Wake sources: `PIN_INT0..4` on the button (`PIO0_13`, falling), charger (`PIO0_8`, falling), tool sense (`PIO0_25`, rising since v0.7), `BQ76930` `ALERT` (`PIO0_19`, rising) and UART RX (`PIO0_0`, falling), plus the wake timer (`WKT`) every `30 s` to check for steady 2-pin loads.
 - **v0.7 live verification** on a real `OP40605` V1.4 10S pack (`40.813 V`, cells `4077–4086 mV`, `BAL=000`, no faults): `# SLEEP` about `62 s` after boot, then `33.25 s` of complete silence with `0` spurious `ALERT` wakes, then `# WAKE WKT`, one telemetry frame, and `# SLEEP` again about `0.9 s` later. The `33 s` interval instead of `30 s` is within the tolerance of the LPC824 internal 10 kHz low-power oscillator.
 - The first UART byte sent to a sleeping pack only wakes it; the flashing script accounts for this.
+
+### Triple-press travel/storage sleep (v0.8)
+- **Enter:** press the fuel-gauge button (`PIO0_13`) **3 times**, with each press starting no more than `800 ms` after the previous one (`BMS_TRAVEL_PRESS_WINDOW_MS`) and each press held for less than `800 ms` (`BMS_TRAVEL_MAX_PRESS_MS`). The pack must be healthy (no active or latched fault, state `ACTIVE` or `IDLE`) and no charger present.
+- **Pacing:** the control loop runs every `50 ms` and the button debounce is `50 ms`, so each press and each release must last roughly `100 ms` to register. Very fast clicks can be missed; deliberate clicks about `1/3` to `1/2` second apart work reliably.
+- **Confirmation:** all 4 LEDs flash twice (`150 ms` on, `150 ms` off, twice; `600 ms` total), then turn off.
+- **Effect:** `CHG` and `DSG` are turned off and the `Q12` clamp is engaged, so the pack output blades are at `0 V`. Balancing is disabled. Tool/load sense inputs are ignored, so a connected tool or inverter cannot keep the pack awake, and the pack skips the normal `60 s` idle delay and enters Power-Down. The `30 s` `WKT` checks keep `CHG`/`DSG` off and return to sleep.
+- **Exit:** a single new button press (after the third entry press has been released) leaves travel sleep and shows the normal state-of-charge bars. Plugging in a charger also exits. If a fault appears, travel sleep ends so the normal fault LED codes are shown.
+- **Unchanged:** normal 2-pin tool use and the `5 s` fault-clear hold are unaffected; a press held `800 ms` or longer is never counted as part of a triple-press.
 
 ### Debug
 `SWCLK`, `SWDIO` and `RESET` stay enabled, and the CRP word at `0x02FC` is `0xFFFFFFFF` (unlocked). The firmware is kept below `0x7C00` so Sector 31 (`0x7C00–0x7FFF`) stays reserved for the persistent fault log.
@@ -175,12 +189,12 @@ LICENSE                   PolyForm Perimeter 1.0.1
 Requirements: `arm-none-eabi-gcc`, `gcc`, `make`, Python 3.
 
 ```bash
-make clean && make test     # host unit tests (expect 25/25)
+make clean && make test     # host unit tests (expect 31/31)
 make all                    # build build/ryobi_40v_open_bms.bin (+ checksum patch) and run tests
 make clean && make firmware CONFIG_REQUIRE_BUTTON_WAKE=1   # button-gated wake variant
 ```
 
-The expected v0.7 release binary is `12,892` bytes (13 sectors, `0..12`) with SHA-256 `23c8bd390ca234c5890e9bb1e5d2fdae09683173a9990fcc7288e1137ede85e0`. Different compiler versions may produce a different hash.
+The expected v0.8 release binary is `13,484` bytes (14 sectors, `0..13`) with SHA-256 `9fed10adf38dcf0fb64f05e475d26b4793bd74f284262f219201a4948e09269f`. Different compiler versions may produce a different hash.
 
 ---
 
@@ -244,7 +258,7 @@ python3 scripts/uart_monitor.py --port /dev/cu.usbserial-0001 --wake --log run.c
 
 At boot the firmware prints:
 ```
-# RYOBI-40V-OPEN-BMS v0.7 (OP40605 V1.4 clean-room)
+# RYOBI-40V-OPEN-BMS v0.8 (OP40605 V1.4 clean-room)
 # ms,ST,FLT,LATCH,CHG,DSG,Q12,I_mA,Vpack_mV,C1,C2,C3,C4,C5,C6,C7,C8,C9,C10,RT3_dC,RT1_dC,BAL,S0,C2,A3,A2,SENSE,PKT
 ```
 
@@ -269,6 +283,15 @@ Fault bits: 0 OV, 1 UV, 2 OT_DSG, 3 OT_CHG, 4 UT_CHG, 5 UT_DSG, 6 IMBALANCE, 7 N
 Sleep log lines:
 - `# SLEEP`: the MCU is entering Power-Down.
 - `# WAKE [BTN] [CHG] [TOOL] [ALERT] [UART] [WKT]`: woke up, followed by the wake source(s): button, charger, tool sense, BQ `ALERT`, UART RX, or the 30 s wake timer.
+
+---
+
+## Release History
+
+- **v0.8 (2026-12-24):** `CC_EN` self-heal after Power-Down wakes and in the main loop; triple-press travel/storage sleep; `U1` unused-pin trace notes. `31/31` unit tests.
+- **v0.7 (2026-12-21):** Power-Down sleep fix (tool/load sense `PIO0_25`/`PIO0_1` treated as active HIGH) and `BQ76930` `CC_EN` in-flight conversion drain before sleep; verified on real Ryobi 40V tools.
+- **v0.6:** 4-hour idle balancing cap.
+- **v0.5:** 4-LED fault flash codes; verified on a full charger cycle.
 
 ---
 

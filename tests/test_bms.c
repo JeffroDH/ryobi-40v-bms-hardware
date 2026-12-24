@@ -1482,6 +1482,260 @@ static void test_bms_idle_balance_natural_finish_allows_sleep(void)
     assert(bms.idle_bal_running && bms.idle_bal_start_ms == in.now_ms);
 }
 
+/* ---------------- v0.8 travel/storage sleep & CC_EN self-heal tests ---------------- */
+
+/* Press the button at t_press (held hold_ms), stepping the 50 ms loop. Leaves the
+ * button released and returns the time of the last step. */
+static uint32_t btn_press(bms_core_t *bms, bms_inputs_t *in, bms_outputs_t *out,
+                         uint32_t t_press, uint32_t hold_ms)
+{
+    in->now_ms = t_press;
+    in->button_pressed = true;
+    run_until(bms, in, out, t_press + hold_ms);
+    in->button_pressed = false;
+    run_until(bms, in, out, t_press + hold_ms + 150UL);
+    return in->now_ms;
+}
+
+static void boot_active(bms_core_t *bms, bms_inputs_t *in, bms_outputs_t *out)
+{
+    bms_core_init(bms, false, BMS_FAULT_NONE);
+    *in = make_healthy_inputs(0UL, 3900U);
+    run_until(bms, in, out, 5000UL); /* boot LED display finished, ACTIVE */
+    assert(out->state == BMS_STATE_ACTIVE);
+    assert(out->dsg_on);
+    assert(!out->travel_sleep);
+}
+
+static void assert_travel_off(const bms_outputs_t *out)
+{
+    assert(out->travel_sleep);
+    assert(!out->dsg_on);
+    assert(!out->chg_on);
+    assert(out->q12_clamp_active);
+    assert(out->cellbal1 == 0U && out->cellbal2 == 0U);
+}
+
+static void test_bms_travel_triple_press_enters(void)
+{
+    bms_core_t bms; bms_inputs_t in; bms_outputs_t out;
+    boot_active(&bms, &in, &out);
+
+    /* Presses at 6000, 6300, 6600 ms (300 ms apart, 100 ms holds) */
+    btn_press(&bms, &in, &out, 6000UL, 100UL);
+    assert(!out.travel_sleep);
+    btn_press(&bms, &in, &out, 6300UL, 100UL);
+    assert(!out.travel_sleep);
+
+    /* 3rd press: enter on the debounced press edge; keep it held to check */
+    in.now_ms = 6600UL; in.button_pressed = true;
+    run_until(&bms, &in, &out, 6700UL);
+    assert_travel_off(&out);
+
+    /* LED confirmation: all 4 on 150 / off 150 / on 150 / off 150 from entry edge */
+    uint32_t t0 = bms.travel_led_start_ms;
+    in.button_pressed = false;
+    uint32_t seen_on1 = 0, seen_off1 = 0, seen_on2 = 0;
+    for (uint32_t t = t0; t <= t0 + 700UL; t += 10UL) {
+        in.now_ms = t;
+        bms_core_step(&bms, &in, &out);
+        uint32_t el = t - t0;
+        if (el < 150UL)                 { assert(out.led_mask == 0x0FU); seen_on1++; }
+        else if (el < 300UL)            { assert(out.led_mask == 0x00U); seen_off1++; }
+        else if (el < 450UL)            { assert(out.led_mask == 0x0FU); seen_on2++; }
+        else                            { assert(out.led_mask == 0x00U); }
+        assert_travel_off(&out);
+    }
+    assert(seen_on1 && seen_off1 && seen_on2);
+
+    /* Prompt Power-Down once confirmation is done: idle timer recent, still allowed */
+    bms_sleep_inputs_t s = idle_sleep_inputs();
+    s.now_ms = 10000UL; s.last_activity_ms = 9900UL; /* only 100 ms idle */
+    s.travel_sleep = false;
+    assert(!bms_can_enter_sleep(&s));
+    s.travel_sleep = true;
+    assert(bms_can_enter_sleep(&s));
+    /* Still blocked by button held, LEDs on, charger, or no fresh CC */
+    s.button_pressed = true;  assert(!bms_can_enter_sleep(&s)); s.button_pressed = false;
+    s.led_mask = 0x0FU;       assert(!bms_can_enter_sleep(&s)); s.led_mask = 0U;
+    s.charger_present = true; assert(!bms_can_enter_sleep(&s)); s.charger_present = false;
+    s.afe_ready = false;      assert(!bms_can_enter_sleep(&s)); s.afe_ready = true;
+    /* WKT wake: settle window still applies, then prompt sleep again */
+    s.woke_from_sleep = true; s.wake_ms = s.now_ms - 100UL;
+    assert(!bms_can_enter_sleep(&s));
+    s.wake_ms = s.now_ms - BMS_SLEEP_WAKE_SETTLE_MS;
+    assert(bms_can_enter_sleep(&s));
+}
+
+static void test_bms_travel_single_double_slow_no_entry(void)
+{
+    bms_core_t bms; bms_inputs_t in; bms_outputs_t out;
+
+    /* Single press */
+    boot_active(&bms, &in, &out);
+    uint32_t t = btn_press(&bms, &in, &out, 6000UL, 100UL);
+    run_until(&bms, &in, &out, t + 3000UL);
+    assert(!out.travel_sleep && out.dsg_on);
+
+    /* Double press */
+    boot_active(&bms, &in, &out);
+    btn_press(&bms, &in, &out, 6000UL, 100UL);
+    t = btn_press(&bms, &in, &out, 6300UL, 100UL);
+    run_until(&bms, &in, &out, t + 3000UL);
+    assert(!out.travel_sleep && out.dsg_on);
+
+    /* 3 slow presses, 1000 ms apart (> 800 ms window) */
+    boot_active(&bms, &in, &out);
+    btn_press(&bms, &in, &out, 6000UL, 100UL);
+    btn_press(&bms, &in, &out, 7000UL, 100UL);
+    t = btn_press(&bms, &in, &out, 8000UL, 100UL);
+    run_until(&bms, &in, &out, t + 2000UL);
+    assert(!out.travel_sleep && out.dsg_on);
+
+    /* Two quick presses, pause, two quick presses: never 3 in a window */
+    boot_active(&bms, &in, &out);
+    btn_press(&bms, &in, &out, 6000UL, 100UL);
+    btn_press(&bms, &in, &out, 6300UL, 100UL);
+    btn_press(&bms, &in, &out, 7500UL, 100UL);
+    t = btn_press(&bms, &in, &out, 7800UL, 100UL);
+    run_until(&bms, &in, &out, t + 2000UL);
+    assert(!out.travel_sleep && out.dsg_on);
+
+    /* Exactly at the 800 ms boundary still counts; 850 ms does not */
+    boot_active(&bms, &in, &out);
+    btn_press(&bms, &in, &out, 6000UL, 100UL);
+    btn_press(&bms, &in, &out, 6800UL, 100UL);
+    btn_press(&bms, &in, &out, 7600UL, 100UL);
+    assert(out.travel_sleep);
+
+    /* A long (held >= 800 ms) press breaks the sequence */
+    boot_active(&bms, &in, &out);
+    btn_press(&bms, &in, &out, 6000UL, 100UL);
+    btn_press(&bms, &in, &out, 6300UL, 1000UL); /* held 1 s */
+    t = btn_press(&bms, &in, &out, 7600UL, 100UL);
+    run_until(&bms, &in, &out, t + 1000UL);
+    assert(!out.travel_sleep && out.dsg_on);
+
+    /* Unhealthy pack (UV) cannot enter travel sleep */
+    boot_active(&bms, &in, &out);
+    for (int i = 0; i < 10; i++) { in.cell_mv[i] = 2700U; }
+    run_until(&bms, &in, &out, 9000UL);
+    assert(out.state == BMS_STATE_FAULT_RECOVERABLE);
+    btn_press(&bms, &in, &out, 9100UL, 100UL);
+    btn_press(&bms, &in, &out, 9400UL, 100UL);
+    btn_press(&bms, &in, &out, 9700UL, 100UL);
+    assert(!out.travel_sleep);
+}
+
+static void test_bms_travel_exit_by_single_press(void)
+{
+    bms_core_t bms; bms_inputs_t in; bms_outputs_t out;
+    boot_active(&bms, &in, &out);
+    btn_press(&bms, &in, &out, 6000UL, 100UL);
+    btn_press(&bms, &in, &out, 6300UL, 100UL);
+
+    /* 3rd press held for 1.5 s: entry happens, and holding/releasing it never exits */
+    in.now_ms = 6600UL; in.button_pressed = true;
+    run_until(&bms, &in, &out, 8100UL);
+    assert_travel_off(&out);
+    in.button_pressed = false;
+    run_until(&bms, &in, &out, 8500UL);
+    assert_travel_off(&out); /* release of 3rd press does not exit */
+    run_until(&bms, &in, &out, 20000UL);
+    assert_travel_off(&out); /* stays in travel sleep indefinitely */
+
+    /* Next single press exits and re-enables DSG, showing the SoC display */
+    in.now_ms = 20100UL; in.button_pressed = true;
+    run_until(&bms, &in, &out, 20200UL);
+    assert(!out.travel_sleep);
+    assert(out.dsg_on && out.chg_on);
+    assert(!out.q12_clamp_active);
+    assert(out.led_mask != 0U); /* SoC bars shown */
+    in.button_pressed = false;
+    run_until(&bms, &in, &out, 21000UL);
+    assert(!out.travel_sleep && out.dsg_on);
+
+    /* Can re-enter with another triple-press */
+    btn_press(&bms, &in, &out, 22000UL, 100UL);
+    btn_press(&bms, &in, &out, 22300UL, 100UL);
+    btn_press(&bms, &in, &out, 22600UL, 100UL);
+    assert_travel_off(&out);
+}
+
+static void test_bms_travel_exit_by_charger(void)
+{
+    bms_core_t bms; bms_inputs_t in; bms_outputs_t out;
+    boot_active(&bms, &in, &out);
+    btn_press(&bms, &in, &out, 6000UL, 100UL);
+    btn_press(&bms, &in, &out, 6300UL, 100UL);
+    btn_press(&bms, &in, &out, 6600UL, 100UL);
+    assert_travel_off(&out);
+
+    in.charger_present = true;
+    run_until(&bms, &in, &out, 7500UL);
+    assert(!out.travel_sleep);
+    assert(out.chg_on);
+    in.charger_present = false;
+    run_until(&bms, &in, &out, 8000UL);
+    assert(!out.travel_sleep && out.dsg_on);
+
+    /* Triple-press while the charger is connected does not enter travel sleep */
+    in.charger_present = true;
+    btn_press(&bms, &in, &out, 9000UL, 100UL);
+    btn_press(&bms, &in, &out, 9300UL, 100UL);
+    btn_press(&bms, &in, &out, 9600UL, 100UL);
+    assert(!out.travel_sleep);
+}
+
+static void test_bms_travel_no_conflict_with_5s_fault_reset(void)
+{
+    bms_core_t bms; bms_outputs_t out;
+    bms_core_init(&bms, false, BMS_FAULT_AFE_HW);
+    bms_inputs_t in = make_healthy_inputs(0UL, 3800U);
+    run_until(&bms, &in, &out, 1000UL);
+    assert(out.state == BMS_STATE_FAULT_LATCHED);
+
+    /* Three short presses while latched: no travel sleep, fault stays latched */
+    btn_press(&bms, &in, &out, 2000UL, 100UL);
+    btn_press(&bms, &in, &out, 2300UL, 100UL);
+    btn_press(&bms, &in, &out, 2600UL, 100UL);
+    assert(!out.travel_sleep);
+    assert(out.state == BMS_STATE_FAULT_LATCHED);
+
+    /* 5 s hold still clears the latched fault, and does not enter travel sleep */
+    run_until(&bms, &in, &out, 5000UL);
+    in.now_ms = 5100UL; in.button_pressed = true;
+    run_until(&bms, &in, &out, 10300UL);
+    assert(out.latched_faults == BMS_FAULT_NONE);
+    in.button_pressed = false;
+    run_until(&bms, &in, &out, 10600UL);
+    assert(!out.travel_sleep);
+    run_until(&bms, &in, &out, 12000UL);
+    assert(out.state == BMS_STATE_ACTIVE && out.dsg_on);
+
+    /* After reset, triple-press works normally */
+    btn_press(&bms, &in, &out, 13000UL, 100UL);
+    btn_press(&bms, &in, &out, 13300UL, 100UL);
+    btn_press(&bms, &in, &out, 13600UL, 100UL);
+    assert_travel_off(&out);
+}
+
+static void test_bq76930_cc_en_self_heal_helpers(void)
+{
+    /* Stuck CC_EN=0 with DSG_ON|CHG_ON (observed 0x03 on the bench) */
+    assert(bq76930_cc_en_missing(0x03U));
+    assert(bq76930_ctrl2_with_cc_en(0x03U) == 0x43U);
+    /* FETs both off */
+    assert(bq76930_cc_en_missing(0x00U));
+    assert(bq76930_ctrl2_with_cc_en(0x00U) == BQ_CTRL2_CC_EN);
+    /* DSG only */
+    assert(bq76930_ctrl2_with_cc_en(BQ_CTRL2_DSG_ON) == (BQ_CTRL2_DSG_ON | BQ_CTRL2_CC_EN));
+    /* Already enabled: no heal needed, value unchanged */
+    assert(!bq76930_cc_en_missing(0x43U));
+    assert(bq76930_ctrl2_with_cc_en(0x43U) == 0x43U);
+    assert(!bq76930_cc_en_missing(BQ_CTRL2_CC_EN));
+}
+
 int main(void)
 {
     printf("Running Ryobi 40V Open BMS host unit tests...\n");
@@ -1510,6 +1764,12 @@ int main(void)
     RUN_TEST(test_ryobi_timing_and_presence);
     RUN_TEST(test_ryobi_exact_waveform_us);
     RUN_TEST(test_ryobi_charge_cutoff_hysteresis);
+    RUN_TEST(test_bms_travel_triple_press_enters);
+    RUN_TEST(test_bms_travel_single_double_slow_no_entry);
+    RUN_TEST(test_bms_travel_exit_by_single_press);
+    RUN_TEST(test_bms_travel_exit_by_charger);
+    RUN_TEST(test_bms_travel_no_conflict_with_5s_fault_reset);
+    RUN_TEST(test_bq76930_cc_en_self_heal_helpers);
     printf("All %d unit tests passed!\n", g_tests_passed);
     return 0;
 }

@@ -182,6 +182,90 @@ uint8_t bms_fault_led_pattern(uint32_t fault_mask)
     return 0x0FU; /* unknown non-zero fault bit */
 }
 
+
+/* ---------------- v0.8 triple-press travel/storage sleep ---------------- */
+
+static void travel_exit(bms_core_t *bms, uint32_t now)
+{
+    bms->travel_sleep       = false;
+    bms->travel_exit_armed  = false;
+    bms->travel_press_count = 0U;
+    /* Show the normal SoC fuel-gauge display so the user sees the pack is awake. */
+    bms->led_btn_active   = true;
+    bms->led_btn_start_ms = now;
+}
+
+/*
+ * Called once per step after the state machine / fault evaluation.
+ *  - press_edge / release_edge: debounced button edges this step.
+ *  - healthy: no active or latched fault and state ACTIVE or IDLE.
+ */
+static void travel_update(bms_core_t *bms, const bms_inputs_t *in,
+                          bool press_edge, bool release_edge, bool healthy)
+{
+    const uint32_t now = in->now_ms;
+
+    if (press_edge) {
+        bms->travel_press_down_ms = now;
+        bms->travel_press_long    = false;
+    }
+    if (bms->btn_debounced &&
+        ((uint32_t)(now - bms->travel_press_down_ms) >= BMS_TRAVEL_MAX_PRESS_MS)) {
+        /* Long press (e.g. the 5 s fault-clear hold): not part of a triple-press. */
+        bms->travel_press_long  = true;
+        bms->travel_press_count = 0U;
+    }
+
+    if (bms->travel_sleep) {
+        if (in->charger_present) {
+            travel_exit(bms, now); /* charger plug-in always wakes the pack */
+            return;
+        }
+        if (!healthy && (bms->state != BMS_STATE_INIT)) {
+            /* A fault appeared: leave travel sleep so the normal fault LED codes
+             * are shown (FETs are OFF in fault states anyway). */
+            travel_exit(bms, now);
+            return;
+        }
+        if (release_edge && !bms->travel_exit_armed) {
+            bms->travel_exit_armed = true; /* the 3rd entry press was released */
+            return;
+        }
+        if (press_edge && bms->travel_exit_armed) {
+            travel_exit(bms, now); /* single new press after the entry press release */
+        }
+        return;
+    }
+
+    if (release_edge && bms->travel_press_long) {
+        bms->travel_press_count = 0U;
+    }
+
+    if (!press_edge) {
+        return;
+    }
+
+    if (!healthy || in->charger_present) {
+        bms->travel_press_count = 0U;
+        return;
+    }
+
+    if ((bms->travel_press_count != 0U) &&
+        ((uint32_t)(now - bms->travel_last_press_ms) > BMS_TRAVEL_PRESS_WINDOW_MS)) {
+        bms->travel_press_count = 0U; /* too slow: this press starts a new sequence */
+    }
+    bms->travel_last_press_ms = now;
+    if (bms->travel_press_count < 255U) {
+        bms->travel_press_count++;
+    }
+    if (bms->travel_press_count >= BMS_TRAVEL_PRESS_COUNT) {
+        bms->travel_sleep        = true;
+        bms->travel_exit_armed   = false; /* must see this 3rd press released first */
+        bms->travel_press_count  = 0U;
+        bms->travel_led_start_ms = now;
+    }
+}
+
 void bms_core_step(bms_core_t *bms, const bms_inputs_t *in, bms_outputs_t *out)
 {
     out->persist_latch_req  = false;
@@ -214,6 +298,8 @@ void bms_core_step(bms_core_t *bms, const bms_inputs_t *in, bms_outputs_t *out)
     if (!bms->btn_debounced) {
         bms->btn_reset_armed = true;
     }
+    const bool btn_press_edge   = bms->btn_debounced && !prev_debounced;
+    const bool btn_release_edge = !bms->btn_debounced && prev_debounced;
 
     /* ---------------- 2. Evaluate Live Faults ---------------- */
     uint32_t faults = BMS_FAULT_NONE;
@@ -394,6 +480,14 @@ void bms_core_step(bms_core_t *bms, const bms_inputs_t *in, bms_outputs_t *out)
         }
     }
 
+    /* v0.8 triple-press travel/storage sleep gesture (uses current fault/state) */
+    {
+        bool healthy = (bms->latched_faults == BMS_FAULT_NONE) &&
+                       (bms->active_faults == BMS_FAULT_NONE) &&
+                       ((bms->state == BMS_STATE_ACTIVE) || (bms->state == BMS_STATE_IDLE));
+        travel_update(bms, in, btn_press_edge, btn_release_edge, healthy);
+    }
+
     /* ---------------- 4. Compute FETs, Q12 Clamp & Balancer ---------------- */
     bool dsg_on = false;
     bool chg_on = false;
@@ -407,6 +501,13 @@ void bms_core_step(bms_core_t *bms, const bms_inputs_t *in, bms_outputs_t *out)
      * PIO0_15 (Q12) is ALWAYS HIGH (clamp active) unless ACTIVE and DSG_ON!
      */
     bool q12_clamp = !((bms->state == BMS_STATE_ACTIVE) && dsg_on);
+
+    /* v0.8 travel sleep: both FETs OFF and Q12 clamped -> 0 V at P+/P- blades. */
+    if (bms->travel_sleep) {
+        dsg_on    = false;
+        chg_on    = false;
+        q12_clamp = true;
+    }
 
     /* Aggressive passive balancing allowed in ACTIVE or IDLE when AFE comm & NTCs are OK */
     bool allow_bal = in->afe_comm_ok &&
@@ -435,6 +536,9 @@ void bms_core_step(bms_core_t *bms, const bms_inputs_t *in, bms_outputs_t *out)
     }
     if (bal_idle && bms->idle_bal_expired) {
         allow_bal = false;
+    }
+    if (bms->travel_sleep) {
+        allow_bal = false; /* no balancing current paths / wake-keeping in travel sleep */
     }
 
     uint8_t cb1 = 0U, cb2 = 0U;
@@ -505,6 +609,18 @@ void bms_core_step(bms_core_t *bms, const bms_inputs_t *in, bms_outputs_t *out)
         }
     }
 
+    /* v0.8 travel-sleep entry confirmation overrides the normal display:
+     * all 4 LEDs ON 150 ms, OFF 150 ms, ON 150 ms, OFF 150 ms (600 ms), then OFF. */
+    if (bms->travel_sleep) {
+        uint32_t el = (uint32_t)(in->now_ms - bms->travel_led_start_ms);
+        if (el < BMS_TRAVEL_LED_CONFIRM_MS) {
+            leds = (((el / BMS_TRAVEL_LED_STEP_MS) & 1UL) == 0UL) ? 0x0FU : 0x00U;
+        } else {
+            leds = 0x00U;
+        }
+        bms->led_btn_active = false;
+    }
+
     out->state            = bms->state;
     out->active_faults    = bms->active_faults;
     out->latched_faults   = bms->latched_faults;
@@ -514,6 +630,7 @@ void bms_core_step(bms_core_t *bms, const bms_inputs_t *in, bms_outputs_t *out)
     out->cellbal1         = cb1;
     out->cellbal2         = cb2;
     out->led_mask         = leds;
+    out->travel_sleep     = bms->travel_sleep;
 }
 
 /* Deep-Sleep eligibility (see bms_core.h). */
@@ -538,7 +655,11 @@ bool bms_can_enter_sleep(const bms_sleep_inputs_t *s)
     if ((s->cellbal1 != 0U) || (s->cellbal2 != 0U)) {
         return false; /* stay awake until passive balancing finishes (<= 10 mV) */
     }
-    if ((uint32_t)(s->now_ms - s->last_activity_ms) < BMS_SLEEP_IDLE_MS) {
+    /* v0.8 travel sleep: skip the idle delay once the entry LED confirmation is
+     * done (led_mask == 0) and the button is released; WKT wakes then return to
+     * Power-Down as soon as a fresh CC sample is available. */
+    if (!s->travel_sleep &&
+        ((uint32_t)(s->now_ms - s->last_activity_ms) < BMS_SLEEP_IDLE_MS)) {
         return false;
     }
     if (s->woke_from_sleep &&

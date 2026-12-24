@@ -42,7 +42,7 @@ static void put_hex(uint32_t v, int digits)
 
 void telemetry_send_header(void)
 {
-    hal_uart0_puts("# RYOBI-40V-OPEN-BMS v0.7 (OP40605 V1.4 clean-room)\r\n");
+    hal_uart0_puts("# RYOBI-40V-OPEN-BMS v0.8 (OP40605 V1.4 clean-room)\r\n");
     hal_uart0_puts("# ms,ST,FLT,LATCH,CHG,DSG,Q12,I_mA,Vpack_mV,C1,C2,C3,C4,C5,C6,C7,C8,C9,C10,RT3_dC,RT1_dC,BAL,S0,C2,A3,A2,SENSE,PKT\r\n");
 }
 
